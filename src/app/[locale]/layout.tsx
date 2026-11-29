@@ -1,4 +1,5 @@
 import type { Metadata, Viewport } from "next";
+import Link from "next/link";
 import { FaWhatsapp } from "react-icons/fa6";
 import { notFound } from "next/navigation";
 import Runtime from "@/components/dunes/Runtime";
@@ -162,12 +163,12 @@ export default async function LocaleLayout({
               </div>
               <div className="controls">
                 <button type="button" className="tool" id="motion" aria-label={t.pause}><b aria-hidden="true" className="motion-symbol">Ⅱ</b><span className="motion-word">{t.pause}</span></button>
-                <button type="button" className="tool" id="sound" aria-pressed="false">
+                <button type="button" className="tool" id="sound" aria-pressed="true" aria-label={t.soundLabel}>
                   <span className="sound-icon" aria-hidden="true" />
                   <span className="sound-word">{t.soundLabel}</span>
                 </button>
                 <button type="button" className="tool" id="mode" aria-label={t.setDay}>☀ {t.day}</button>
-                <a className="tool" id="lang" href={locale === "ar" ? "/en" : "/ar"} hrefLang={locale === "ar" ? "en" : "ar"} lang={locale === "ar" ? "en" : "ar"}>{t.lang}</a>
+                <Link className="tool" id="lang" href={locale === "ar" ? "/en" : "/ar"} scroll={false} prefetch={false} hrefLang={locale === "ar" ? "en" : "ar"} lang={locale === "ar" ? "en" : "ar"}>{t.lang}</Link>
               </div>
             </nav>
           </header>

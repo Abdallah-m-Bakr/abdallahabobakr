@@ -1,45 +1,59 @@
-# Abdallah Abo Bakr · Full-stack web developer
+# Abdallah Abo Bakr · Full-Stack Web Developer
 
-بورتفوليو عبدالله أبو بكر، مطوّر ويب من المنصورة. يعرض خبرتي في تطوير الواجهات والخدمات الخلفية، ومساري المهني، وشهاداتي، وسبعة مشاريع مع جولات مصوّرة. [العربية](https://abdallahabobakr.vercel.app/ar) · [English](https://abdallahabobakr.vercel.app/en)
+I’m a web developer from Mansoura, Egypt. This portfolio brings together my frontend and backend work, the story of how I got into development, and seven project walkthroughs. [View the portfolio](https://abdallahabobakr.vercel.app/en) · [View in Arabic](https://abdallahabobakr.vercel.app/ar)
 
-## المشاريع
+## Selected work
 
-| المشروع | ما تعرضه الجولة |
+| Project | Inside the walkthrough |
 | --- | --- |
-| Exam Gateway | إنشاء أسئلة بمساعدة الذكاء الاصطناعي، سير الامتحان، ومراجعة التصحيح |
-| الأطيب | انتقال الطلب بين الاستقبال والتحضير والشحن |
-| نظام إدارة المعمل | الزيارات والتحاليل والمدفوعات والتقارير |
-| MsgFlow | متابعة رسائل قنوات التواصل وتحويلاتها |
-| CareerPilot | واجهة منصة السير الذاتية، وربطها بالباك إند ونشرها على AWS |
-| Dunkin’ Donut | تجربة طلب وتسوق أنجزها فريق التدريب |
-| Basket | واجهة متجر بقالة إلكتروني ضمن فريق |
+| Exam Gateway | AI-assisted question drafting, monitored exam sessions and teacher-reviewed grading |
+| Al-Atyb | How an order moves from reception through preparation to dispatch |
+| Laboratory Management | Lab visits, test selection, payments, outstanding balances and financial reporting |
+| MsgFlow | Tracking messages and conversions across communication channels |
+| CareerPilot | My frontend contribution, backend integration and deployment on AWS |
+| Dunkin’ Donut | A shopping and ordering experience built with my internship team |
+| Basket | A grocery storefront built with a team |
 
-تستخدم جولات مشاريع العملاء الثلاثة بيانات تجريبية. تجد في الموقع تفاصيل دوري وروابط المشاريع العامة.
+The three client systems are presented through annotated screenshots with sample records. Public projects include links to their live sites and repositories.
 
-## التشغيل محليًا
+## Run locally
 
-يستخدم المشروع Next.js App Router وTypeScript. شغّل الأوامر التالية باستخدام Node.js 22 وnpm.
+Use Node.js 22 and npm.
 
 ```sh
 npm ci
 npm run dev
 ```
 
-افتح `http://localhost:3000/ar` أو `http://localhost:3000/en`. لفحص نسخة الإنتاج محليًا استخدم الأوامر التالية.
+Open `http://localhost:3000`. The first visit uses English, the dark theme and enabled sound. The browser unlocks audio after interaction. The navigation controls remember the visitor’s language, theme, motion and sound preferences.
+
+## Check a production build
 
 ```sh
 npm run lint
 npm run build
 npm test
+npm audit --audit-level=low
 npm start
 ```
 
-## تحديث المحتوى والنشر
+The production tests start a temporary local server. To run them against a deployment, set `PORTFOLIO_TEST_URL` to its origin first.
 
-- النصوص والمشاريع في `src/lib/dunes-data.ts`، وصور المشاريع في `public/projects`، وملف السيرة في `public/profile/cv.pdf`.
-- يبني Next.js الصفحتين وصور المشاركة وخريطة الموقع وقت الإصدار. يحدد `NEXT_PUBLIC_SITE_URL` أصل روابط الفهرسة والمشاركة. القيمة الافتراضية هي `https://abdallahabobakr.vercel.app`.
-- عند تفعيل `https://abdallahabobakr.is-a.dev` والتأكد من عرض النسختين عليه عبر HTTPS، يمكن اعتماد العنوان الجديد بتعيين `NEXT_PUBLIC_SITE_URL` ثم إعادة البناء والنشر.
+## Project structure
 
-## الحقوق
+| Path | Purpose |
+| --- | --- |
+| `src/app` | Next.js App Router pages, localized metadata, social cards, sitemap and robots rules |
+| `src/components/dunes` | Portfolio sections, interactive galleries, scroll animation and keyboard controls |
+| `src/lib/dunes-data.ts` | Project descriptions, work history, education and contact links |
+| `src/lib/dunes-sound.ts` | Web Audio cues and playback preferences |
+| `public/projects` | Optimized project screenshots |
+| `public/profile/cv.pdf` | Downloadable English résumé |
 
-يشمل المشروع كودًا من قالب Mohamed Gamal. يتضمن المستودع إشعار MIT الأصلي. تراخيص خطّي Cairo وSpace Grotesk موجودة في `public/fonts`. مصدر صورة النيل وترخيصها في قسم «حقوق الصور» على الموقع. [ترخيص الكود](LICENSE)
+## Deployment
+
+Vercel builds the app from the repository root. `NEXT_PUBLIC_SITE_URL` sets the canonical origin for both languages and their social metadata. It defaults to `https://abdallahabobakr.vercel.app`. After the custom domain serves both languages over HTTPS, set this variable to `https://abdallahabobakr.is-a.dev` and rebuild.
+
+## Credits
+
+The portfolio includes code from Mohamed Gamal’s MIT-licensed template. The original notice is included in the repository. Cairo and Space Grotesk ship with their licenses in `public/fonts`. The website’s photo credits identify the photographer and license for the Nile image. [Code license](LICENSE)
