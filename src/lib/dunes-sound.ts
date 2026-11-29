@@ -1,0 +1,364 @@
+/* Dunes sound — Web Audio cue synthesis per the approved cue sheet.
+   Lazy single AudioContext (latencyHint interactive) on a trusted gesture,
+   on-demand resume, one cached noise buffer, bounded voices, a short guard
+   against accidental repeats, full teardown on mute, safe silent failure.
+   No ambience, no hover/scroll/focus sounds, nothing before opt-in. */
+
+export type CueName =
+  | "tap" | "open" | "close" | "detentFwd" | "detentBack" | "folio"
+  | "portraitOpen" | "portraitClose" | "mapOpen" | "themeLight" | "themeDark"
+  | "lang" | "cv" | "flick" | "motionOn" | "motionOff" | "replay"
+  | "soundOn" | "neutral";
+
+const STORAGE_KEY = "dunes-sound";
+const MASTER_GAIN = 0.11;
+const MASTER_LP = 2400;
+const VOICE_CAP = 12;
+const GUARD_MS = 50;
+
+let enabled = false;
+let ctx: AudioContext | null = null;
+let master: GainNode | null = null;
+let noiseBuf: AudioBuffer | null = null;
+/* Tracked voices remember their scheduled end time: pruning is deterministic
+   (by schedule) instead of relying only on the onended event, which real
+   Chrome may delay while a context is briefly suspended — a leak here used to
+   fill the voice cap and mute every later cue until refresh. */
+let active: { node: AudioScheduledSourceNode; end: number }[] = [];
+const last: Partial<Record<CueName, number>> = {};
+
+export function isSoundEnabled(): boolean {
+  return enabled;
+}
+
+export function getStoredPreference(): boolean {
+  try {
+    return typeof window !== "undefined" && window.localStorage.getItem(STORAGE_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function persist() {
+  try {
+    window.localStorage.setItem(STORAGE_KEY, enabled ? "1" : "0");
+  } catch {}
+}
+
+export function setSoundEnabled(on: boolean) {
+  enabled = on;
+  if (on) soundEnabledAtMs = performance.now();
+  persist();
+  if (!on) cancelVoices();
+}
+
+function cancelVoices() {
+  for (const v of active) {
+    try { v.node.stop(); } catch {}
+  }
+  active = [];
+}
+
+function pruneVoices(c: AudioContext) {
+  const cutoff = c.currentTime - 0.05;
+  // in-place splice — keeps the array identity so tone()/paperNoise() pushes
+  // land in the same array the mute path and activeCount() read.
+  for (let i = active.length - 1; i >= 0; i--) if (active[i].end <= cutoff) active.splice(i, 1);
+}
+
+function ensureCtx(): AudioContext | null {
+  try {
+    if (!ctx) {
+      const AC =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!AC) return null;
+      ctx = new AC({ latencyHint: "interactive" });
+      master = ctx.createGain();
+      master.gain.value = MASTER_GAIN;
+      const lp = ctx.createBiquadFilter();
+      lp.type = "lowpass";
+      lp.frequency.value = MASTER_LP;
+      master.connect(lp);
+      lp.connect(ctx.destination);
+    }
+    if (ctx.state === "suspended") void ctx.resume();
+    return ctx;
+  } catch {
+    return null;
+  }
+}
+
+function ensureNoise(c: AudioContext): AudioBuffer {
+  if (!noiseBuf || noiseBuf.sampleRate !== c.sampleRate) {
+    const len = Math.max(1, Math.floor(c.sampleRate * 0.25));
+    noiseBuf = c.createBuffer(1, len, c.sampleRate);
+    const d = noiseBuf.getChannelData(0);
+    for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
+  }
+  return noiseBuf;
+}
+
+interface ToneSpec {
+  type: OscillatorType;
+  f0: number;
+  f1?: number;
+  dur: number;
+  peak: number;
+  at?: number;
+  lpHz?: number;
+}
+
+function tone(c: AudioContext, masterNode: GainNode, voices: { node: AudioScheduledSourceNode; end: number }[], o: ToneSpec) {
+  if (voices.length >= VOICE_CAP) {
+    // Never let a stale tracker mute the interface: retire the oldest voice.
+    const oldest = voices.shift();
+    try { oldest?.node.stop(); } catch {}
+  }
+  const t0 = c.currentTime + 0.001 + (o.at ?? 0);
+  const osc = c.createOscillator();
+  osc.type = o.type;
+  osc.frequency.setValueAtTime(o.f0, t0);
+  if (o.f1 && o.f1 !== o.f0) osc.frequency.exponentialRampToValueAtTime(o.f1, t0 + o.dur);
+  const g = c.createGain();
+  // 3–6 ms attack, exponential tail down to near zero (duration includes tail).
+  g.gain.setValueAtTime(0.0001, t0);
+  g.gain.linearRampToValueAtTime(o.peak, t0 + 0.004);
+  g.gain.exponentialRampToValueAtTime(0.0009, t0 + o.dur);
+  g.gain.setValueAtTime(0, t0 + o.dur + 0.004);
+  osc.connect(g);
+  let head: AudioNode = g;
+  if (o.lpHz) {
+    const f = c.createBiquadFilter();
+    f.type = "lowpass";
+    f.frequency.value = o.lpHz;
+    g.connect(f);
+    head = f;
+  }
+  head.connect(masterNode);
+  osc.start(t0);
+  osc.stop(t0 + o.dur + 0.02);
+  voices.push({ node: osc, end: t0 + o.dur + 0.02 });
+}
+
+function paperNoise(
+  c: AudioContext,
+  masterNode: GainNode,
+  voices: { node: AudioScheduledSourceNode; end: number }[],
+  o: { dur: number; peak: number; at?: number; center: number }
+) {
+  if (voices.length >= VOICE_CAP) {
+    const oldest = voices.shift();
+    try { oldest?.node.stop(); } catch {}
+  }
+  const t0 = c.currentTime + 0.001 + (o.at ?? 0);
+  const src = c.createBufferSource();
+  src.buffer = ensureNoise(c);
+  const bp = c.createBiquadFilter();
+  bp.type = "bandpass";
+  bp.frequency.value = o.center;
+  bp.Q.value = 1.1;
+  const g = c.createGain();
+  g.gain.setValueAtTime(0.0001, t0);
+  g.gain.linearRampToValueAtTime(o.peak, t0 + 0.005);
+  g.gain.exponentialRampToValueAtTime(0.0009, t0 + o.dur);
+  src.connect(bp);
+  bp.connect(g);
+  g.connect(masterNode);
+  src.start(t0);
+  src.stop(t0 + o.dur + 0.02);
+  voices.push({ node: src, end: t0 + o.dur + 0.02 });
+}
+
+/* The approved cue sheet — exact pitches, durations, levels. */
+function schedule(name: CueName, c: AudioContext, masterNode: GainNode, voices: { node: AudioScheduledSourceNode; end: number }[]) {
+  switch (name) {
+    case "tap":
+    case "neutral":
+      tone(c, masterNode, voices, { type: "triangle", f0: 294, f1: 247, dur: 0.039, peak: 0.32, lpHz: 1150 });
+      break;
+    case "open":
+      tone(c, masterNode, voices, { type: "sine", f0: 293.66, dur: 0.075, peak: 0.30 });
+      tone(c, masterNode, voices, { type: "sine", f0: 440, dur: 0.088, peak: 0.26, at: 0.032 });
+      break;
+    case "close":
+      tone(c, masterNode, voices, { type: "sine", f0: 440, dur: 0.046, peak: 0.20 });
+      tone(c, masterNode, voices, { type: "sine", f0: 293.66, dur: 0.065, peak: 0.18, at: 0.022 });
+      break;
+    case "detentFwd":
+      tone(c, masterNode, voices, { type: "triangle", f0: 330, f1: 370, dur: 0.036, peak: 0.28 });
+      break;
+    case "detentBack":
+      tone(c, masterNode, voices, { type: "triangle", f0: 330, f1: 294, dur: 0.036, peak: 0.28 });
+      break;
+    case "folio":
+      paperNoise(c, masterNode, voices, { dur: 0.07, peak: 0.22, center: 1150 });
+      tone(c, masterNode, voices, { type: "sine", f0: 246, dur: 0.02, peak: 0.14, at: 0.05 });
+      break;
+    case "portraitOpen":
+      tone(c, masterNode, voices, { type: "sine", f0: 196, f1: 247, dur: 0.075, peak: 0.30 });
+      tone(c, masterNode, voices, { type: "sine", f0: 392, dur: 0.075, peak: 0.08 });
+      break;
+    case "portraitClose":
+      tone(c, masterNode, voices, { type: "sine", f0: 247, f1: 196, dur: 0.075, peak: 0.30 });
+      tone(c, masterNode, voices, { type: "sine", f0: 392, dur: 0.075, peak: 0.08 });
+      break;
+    case "mapOpen":
+      tone(c, masterNode, voices, { type: "sine", f0: 392, dur: 0.065, peak: 0.28 });
+      tone(c, masterNode, voices, { type: "sine", f0: 587.33, dur: 0.08, peak: 0.16, at: 0.028 });
+      break;
+    case "themeLight":
+      tone(c, masterNode, voices, { type: "sine", f0: 330, f1: 440, dur: 0.082, peak: 0.28 });
+      break;
+    case "themeDark":
+      tone(c, masterNode, voices, { type: "sine", f0: 440, f1: 330, dur: 0.082, peak: 0.28 });
+      break;
+    case "lang":
+      tone(c, masterNode, voices, { type: "sine", f0: 349.23, dur: 0.055, peak: 0.26 });
+      tone(c, masterNode, voices, { type: "sine", f0: 392, dur: 0.055, peak: 0.24, at: 0.023 });
+      break;
+    case "cv":
+      tone(c, masterNode, voices, { type: "sine", f0: 220, dur: 0.084, peak: 0.30 });
+      tone(c, masterNode, voices, { type: "sine", f0: 440, dur: 0.084, peak: 0.09 });
+      break;
+    case "flick":
+      tone(c, masterNode, voices, { type: "triangle", f0: 392, f1: 523, dur: 0.052, peak: 0.28 });
+      break;
+    case "motionOn":
+      tone(c, masterNode, voices, { type: "triangle", f0: 247, f1: 330, dur: 0.054, peak: 0.28 });
+      break;
+    case "motionOff":
+      tone(c, masterNode, voices, { type: "triangle", f0: 330, f1: 247, dur: 0.054, peak: 0.28 });
+      break;
+    case "replay":
+      tone(c, masterNode, voices, { type: "sine", f0: 293.66, dur: 0.05, peak: 0.26 });
+      tone(c, masterNode, voices, { type: "sine", f0: 293.66, dur: 0.05, peak: 0.24, at: 0.034 });
+      break;
+    case "soundOn":
+      tone(c, masterNode, voices, { type: "sine", f0: 293.66, dur: 0.055, peak: 0.30 });
+      tone(c, masterNode, voices, { type: "sine", f0: 370, dur: 0.055, peak: 0.26, at: 0.026 });
+      break;
+  }
+}
+
+function scheduleAndCount(name: CueName, c: AudioContext) {
+  try {
+    pruneVoices(c);
+    schedule(name, c, master as GainNode, active);
+    hook.stats.played++;
+    hook.stats.perCue[name] = (hook.stats.perCue[name] || 0) + 1;
+    hook.lastError = null;
+  } catch (e) {
+    hook.lastError = String((e as Error)?.message || e).slice(0, 200);
+  }
+}
+
+let staleResumes = 0;
+let soundEnabledAtMs = 0;
+
+export function soundEnabledAt() {
+  return soundEnabledAtMs;
+}
+
+export function playCue(name: CueName) {
+  if (!enabled) return;
+  const now = performance.now();
+  if (last[name] && now - (last[name] as number) < GUARD_MS) return;
+  const c = ensureCtx();
+  if (!c) return;
+  // Chrome can leave the context suspended between gestures; resume first and
+  // schedule after the resume completes so the cue is never silently dropped.
+  if (c.state !== "running") {
+    if (c.state === "suspended" || c.state === "interrupted") {
+      void c
+        .resume()
+        .then(() => {
+          if (c.state === "running") {
+            staleResumes = 0;
+            last[name] = performance.now();
+            scheduleAndCount(name, c);
+            return;
+          }
+          // A context that refuses to wake up gets rebuilt — no refresh needed.
+          staleResumes++;
+          if (staleResumes >= 2) {
+            staleResumes = 0;
+            try { void ctx?.close(); } catch {}
+            ctx = null;
+            master = null;
+            noiseBuf = null;
+            active = [];
+            const fresh = ensureCtx();
+            if (fresh && fresh.state === "running") {
+              last[name] = performance.now();
+              scheduleAndCount(name, fresh);
+            }
+          }
+        })
+        .catch(() => {});
+    }
+    return;
+  }
+  staleResumes = 0;
+  last[name] = performance.now();
+  scheduleAndCount(name, c);
+}
+
+/* Offline render of one cue for signal verification (tests). */
+export async function renderCueForTest(name: CueName, sampleRate = 44100): Promise<AudioBuffer> {
+  const lengths: Partial<Record<CueName, number>> = {
+    tap: 0.06, open: 0.14, close: 0.1, detentFwd: 0.06, detentBack: 0.06,
+    folio: 0.09, portraitOpen: 0.1, portraitClose: 0.1, mapOpen: 0.12,
+    themeLight: 0.1, themeDark: 0.1, lang: 0.09, cv: 0.11, flick: 0.08,
+    motionOn: 0.08, motionOff: 0.08, replay: 0.1, soundOn: 0.1, neutral: 0.06,
+  };
+  const dur = lengths[name] ?? 0.1;
+  const OAC =
+    window.OfflineAudioContext ||
+    (window as unknown as { webkitOfflineAudioContext?: typeof OfflineAudioContext }).webkitOfflineAudioContext;
+  const octx = new OAC(1, Math.ceil(sampleRate * dur), sampleRate);
+  const m = octx.createGain();
+  m.gain.value = MASTER_GAIN;
+  const lp = octx.createBiquadFilter();
+  lp.type = "lowpass";
+  lp.frequency.value = MASTER_LP;
+  m.connect(lp);
+  lp.connect(octx.destination);
+  schedule(name, octx as unknown as AudioContext, m, []);
+  return octx.startRendering();
+}
+
+/* Small surface for the runtime and for digital signal tests. */
+export const hook = {
+  stats: { played: 0, perCue: {} as Record<string, number> },
+  ctxCreated: () => ctx !== null,
+  activeCount: () => active.length,
+  ringingCount: () => {
+    try {
+      const c = ctx;
+      if (!c) return 0;
+      const now = c.currentTime;
+      return active.filter((v) => v.end > now).length;
+    } catch { return 0; }
+  },
+  ctxState: () => (ctx ? ctx.state : "none"),
+  suspendCtx: () => { try { void ctx?.suspend(); } catch {} },
+  soundEnabledAt: () => soundEnabledAtMs,
+  lastError: null as string | null,
+};
+
+if (typeof window !== "undefined") {
+  (window as unknown as { __dunesSound?: unknown }).__dunesSound = {
+    isSoundEnabled,
+    setSoundEnabled,
+    playCue,
+    renderCueForTest,
+    ctxCreated: hook.ctxCreated,
+    activeCount: hook.activeCount,
+    ringingCount: hook.ringingCount,
+    ctxState: hook.ctxState,
+    suspendCtx: hook.suspendCtx,
+    soundEnabledAt: hook.soundEnabledAt,
+    stats: hook.stats,
+  };
+}
