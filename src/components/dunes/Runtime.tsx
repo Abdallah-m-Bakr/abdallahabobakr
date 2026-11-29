@@ -14,6 +14,7 @@ import {
   setSoundEnabled,
   isSoundEnabled,
   getStoredPreference,
+  unlockSound,
   soundEnabledAt,
 } from "@/lib/dunes-sound";
 
@@ -53,7 +54,16 @@ export default function Runtime({ locale, projects }: RuntimeProps) {
     let mode: "dark" | "light" = root.dataset.mode === "light" ? "light" : "dark";
     let paused = root.dataset.motion === "off" || reduced.matches;
 
-    /* ── sound toggle (opt-in, persisted) ── */
+    root.lang = locale;
+    root.dir = locale === "ar" ? "rtl" : "ltr";
+    document.cookie = `NEXT_LOCALE=${locale}; Path=/; Max-Age=31536000; SameSite=Lax`;
+    try {
+      const prefs = JSON.parse(localStorage.getItem("portfolio-looks-v2") || "{}");
+      if (prefs.mode === "dark" || prefs.mode === "light") mode = prefs.mode;
+      if (typeof prefs.paused === "boolean") paused = prefs.paused || reduced.matches;
+    } catch { /* Storage may be unavailable in private browsing. */ }
+
+    /* ── sound toggle ── */
     const soundBtn = $("sound") as HTMLButtonElement | null;
     const soundIconOn =
       '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6 9H3v6h3l5 4V5z" fill="currentColor" stroke="none"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M18.5 5.5a9.5 9.5 0 0 1 0 13"/></svg>';
@@ -63,14 +73,18 @@ export default function Runtime({ locale, projects }: RuntimeProps) {
       if (!soundBtn) return;
       const on = isSoundEnabled();
       soundBtn.setAttribute("aria-pressed", String(on));
-      soundBtn.title = on ? t.soundOnTitle : t.soundOffTitle;
+      soundBtn.title = on ? t.soundOffTitle : t.soundOnTitle;
       const icon = soundBtn.querySelector(".sound-icon");
       if (icon) icon.innerHTML = on ? soundIconOn : soundIconOff;
     }
     if (soundBtn) {
-      // Restore the stored choice silently — no AudioContext before a gesture.
-      if (getStoredPreference()) setSoundEnabled(true);
+      setSoundEnabled(getStoredPreference());
       paintSound();
+      const unlockOnGesture = (event: Event) => {
+        if (event.isTrusted && !(event.target instanceof Element && event.target.closest("#sound"))) unlockSound();
+      };
+      on(document, "pointerup", unlockOnGesture, { capture: true, passive: true });
+      on(document, "keydown", unlockOnGesture, { capture: true });
       const soundClick = () => {
         const next = !isSoundEnabled();
         setSoundEnabled(next);
@@ -365,8 +379,15 @@ export default function Runtime({ locale, projects }: RuntimeProps) {
     /* ── card entrance / tilt / dialog ── */
     let entriesObserver: IntersectionObserver | undefined;
     const entering = new WeakMap<HTMLElement, Animation>();
+    const landings = new Map<HTMLElement, number>();
+    function clearLanding(el: HTMLElement) {
+      window.clearTimeout(landings.get(el));
+      landings.delete(el);
+    }
+    cleanups.push(() => landings.forEach(timer => clearTimeout(timer)));
     function enter(el: HTMLElement, delay = 0) {
       entering.get(el)?.cancel();
+      clearLanding(el);
       delete el.dataset.waiting;
       const flight = el.querySelector(".card-flight");
       if (paused || !flight || !("animate" in flight)) return;
@@ -381,6 +402,12 @@ export default function Runtime({ locale, projects }: RuntimeProps) {
         { duration: 840, delay, fill: "backwards" }
       );
       entering.set(el, anim);
+      landings.set(el, window.setTimeout(() => {
+        landings.delete(el);
+        if (paused || document.hidden || anim.playState !== "running") return;
+        const bounds = el.getBoundingClientRect();
+        if (bounds.top < innerHeight && bounds.bottom > mast.offsetHeight) playCue("cardLand");
+      }, delay + 840 * 0.58));
     }
     function tilt(btn: HTMLElement, e: PointerEvent) {
       if (paused) return;
@@ -410,6 +437,7 @@ export default function Runtime({ locale, projects }: RuntimeProps) {
           for (const item of entries) {
             const el = item.target as HTMLElement;
             if (!item.isIntersecting) {
+              clearLanding(el);
               if (!el.contains(document.activeElement)) {
                 el.dataset.waiting = "";
                 delete el.dataset.entered;
@@ -429,6 +457,7 @@ export default function Runtime({ locale, projects }: RuntimeProps) {
         const btn = el.querySelector(".project") as HTMLElement;
         el.dataset.waiting = "";
         const focusin = () => {
+          clearLanding(el);
           delete el.dataset.waiting;
           el.dataset.entered = "yes";
           entering.get(el)?.cancel();
@@ -693,9 +722,10 @@ export default function Runtime({ locale, projects }: RuntimeProps) {
         const offset = i - progress, front = clamp(offset, 0, 1), back = clamp(-offset, 0, 1);
         const hidden = offset > 1.12 || offset < -2;
         card.style.setProperty("--approach", clamp(offset, -1, 1).toFixed(3));
-        const y = front * 40 - back * 5.3;
-        const scale = 1 - front * 0.18 - back * 0.085;
-        card.style.transform = `perspective(1050px) translateY(${y}%) rotateX(${front * 19 - back * 7}deg) scale(${scale})`;
+        const distance = Math.abs(offset);
+        const depth = Math.min(1, Math.max(0, distance - 0.5));
+        const lift = Math.sign(offset) * depth * 12;
+        card.style.transform = `perspective(1050px) translateY(${lift}px) rotateX(${depth * 3}deg) scale(${1 - depth * 0.055})`;
         card.style.opacity = hidden ? "0" : String(offset > 0 ? Math.max(0, 1 - front * 1.14) : 1 - back * 0.36);
         card.style.zIndex = String(i === active ? chapters.length + 2 : i + 1);
         if (i === active) card.style.opacity = "1";
@@ -1256,7 +1286,7 @@ export default function Runtime({ locale, projects }: RuntimeProps) {
           const ease = 1 - Math.pow(1 - progress, 2);
           const rise = depth && !el.reelHasControls ? Math.round((1 - ease) * (j ? 38 : 20)) : 0;
           el.reelShift = rise;
-          el.style.setProperty("--scene-alpha", (0.12 + 0.88 * ease).toFixed(3));
+          el.style.setProperty("--scene-alpha", (0.85 + 0.15 * ease).toFixed(3));
           el.style.setProperty("--scene-rise", rise + "px");
           if (!j) section.style.setProperty("--scene-line", String(ease));
         });

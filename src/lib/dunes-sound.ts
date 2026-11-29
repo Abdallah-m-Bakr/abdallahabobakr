@@ -2,16 +2,16 @@
    Lazy single AudioContext (latencyHint interactive) on a trusted gesture,
    on-demand resume, one cached noise buffer, bounded voices, a short guard
    against accidental repeats, full teardown on mute, safe silent failure.
-   No ambience, no hover/scroll/focus sounds, nothing before opt-in. */
+   The browser unlocks playback on interaction. Explicit mute persists. */
 
 export type CueName =
   | "tap" | "open" | "close" | "detentFwd" | "detentBack" | "folio"
   | "portraitOpen" | "portraitClose" | "mapOpen" | "themeLight" | "themeDark"
   | "lang" | "cv" | "flick" | "motionOn" | "motionOff" | "replay"
-  | "soundOn" | "neutral";
+  | "soundOn" | "neutral" | "cardLand";
 
 const STORAGE_KEY = "dunes-sound";
-const MASTER_GAIN = 0.11;
+const MASTER_GAIN = 0.25;
 const MASTER_LP = 2400;
 const VOICE_CAP = 12;
 const GUARD_MS = 50;
@@ -33,9 +33,9 @@ export function isSoundEnabled(): boolean {
 
 export function getStoredPreference(): boolean {
   try {
-    return typeof window !== "undefined" && window.localStorage.getItem(STORAGE_KEY) === "1";
+    return window.localStorage.getItem(STORAGE_KEY) !== "0";
   } catch {
-    return false;
+    return true;
   }
 }
 
@@ -82,11 +82,16 @@ function ensureCtx(): AudioContext | null {
       master.connect(lp);
       lp.connect(ctx.destination);
     }
-    if (ctx.state === "suspended") void ctx.resume();
     return ctx;
   } catch {
     return null;
   }
+}
+
+export function unlockSound() {
+  if (!enabled) return;
+  const audio = ensureCtx();
+  if (audio && audio.state !== "running") void audio.resume().catch(() => {});
 }
 
 function ensureNoise(c: AudioContext): AudioBuffer {
@@ -173,6 +178,9 @@ function paperNoise(
 /* The approved cue sheet — exact pitches, durations, levels. */
 function schedule(name: CueName, c: AudioContext, masterNode: GainNode, voices: { node: AudioScheduledSourceNode; end: number }[]) {
   switch (name) {
+    case "cardLand":
+      tone(c, masterNode, voices, { type: "triangle", f0: 820, f1: 510, dur: 0.045, peak: 0.26, lpHz: 1700 });
+      break;
     case "tap":
     case "neutral":
       tone(c, masterNode, voices, { type: "triangle", f0: 294, f1: 247, dur: 0.039, peak: 0.32, lpHz: 1150 });
@@ -262,6 +270,7 @@ export function soundEnabledAt() {
 
 export function playCue(name: CueName) {
   if (!enabled) return;
+  if (navigator.userActivation && !navigator.userActivation.hasBeenActive) return;
   const now = performance.now();
   if (last[name] && now - (last[name] as number) < GUARD_MS) return;
   const c = ensureCtx();
@@ -273,6 +282,7 @@ export function playCue(name: CueName) {
       void c
         .resume()
         .then(() => {
+          if (!enabled || ctx !== c || document.hidden) return;
           if (c.state === "running") {
             staleResumes = 0;
             last[name] = performance.now();

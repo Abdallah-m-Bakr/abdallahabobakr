@@ -88,9 +88,11 @@ test("robots and sitemap point to the live language pages", async () => {
 });
 
 test("landing route, missing pages and downloadable CV", async () => {
-  const home = await fetch(base + "/", { redirect: "manual" });
+  const home = await fetch(base + "/", { redirect: "manual", headers: { "Accept-Language": "ar-EG,ar;q=0.9" } });
   assert.ok([301, 302, 307, 308].includes(home.status));
-  assert.match(new URL(home.headers.get("location"), base).pathname, /^\/(ar|en)$/);
+  assert.equal(new URL(home.headers.get("location"), base).pathname, "/en");
+  const remembered = await fetch(base + "/", { redirect: "manual", headers: { Cookie: "NEXT_LOCALE=ar" } });
+  assert.equal(new URL(remembered.headers.get("location"), base).pathname, "/ar");
   const missing = await fetch(base + "/ar/missing-portfolio-page");
   assert.equal(missing.status, 404);
   const pdf = await fetch(base + "/profile/cv.pdf");
