@@ -44,22 +44,29 @@ async function scrollChapter(page, index, resizeAlongsideScroll = false) {
 }
 
 test("first scroll is independent of audio activation; repeated chapters emit live audio", async ({ page }) => {
-  // Sample the actual master output before the destination, without opening another context.
+  // Capture PCM on the audio rendering thread, even when scrolling delays the main thread.
+  await page.route("**/__qa-output-meter.js", route => route.fulfill({
+    contentType: "text/javascript",
+    body: `registerProcessor("level-meter", class extends AudioWorkletProcessor {
+      process(inputs) {
+        if (inputs[0]?.[0]?.some(sample => Math.abs(sample) > 0.0001)) this.port.postMessage(1);
+        return true;
+      }
+    });`,
+  }));
   await page.addInitScript(() => {
     const connect = AudioNode.prototype.connect;
     AudioNode.prototype.connect = function (target, ...args) {
       if (target === this.context.destination && this.context instanceof AudioContext && !window.outputProbe) {
-        // Monitor each rendered buffer. Animation frames can miss an entire 39 ms note.
-        const monitor = this.context.createScriptProcessor(1024, 1, 1);
-        window.outputProbe = { buffersWithSignal: 0, monitor };
-        monitor.onaudioprocess = event => {
-          if (event.inputBuffer.getChannelData(0).some(value => Math.abs(value) > 0.0001)) {
-            window.outputProbe.buffersWithSignal++;
-          }
-          // The monitor adds silence alongside the original, unmodified output path.
-        };
-        connect.call(this, monitor);
-        connect.call(monitor, target);
+        const probe = window.outputProbe = { buffersWithSignal: 0, ready: false };
+        this.context.audioWorklet.addModule("/__qa-output-meter.js").then(() => {
+          const monitor = new AudioWorkletNode(this.context, "level-meter");
+          monitor.port.onmessage = () => { probe.buffersWithSignal++; };
+          connect.call(this, monitor);
+          connect.call(monitor, target); // the meter's own output stays silent
+          probe.monitor = monitor;
+          probe.ready = true;
+        });
       }
       return connect.call(this, target, ...args);
     };
@@ -71,6 +78,7 @@ test("first scroll is independent of audio activation; repeated chapters emit li
   expect(await state(page)).toBe("none");
   expect(await count(page, "tap")).toBe(0);
   await activate(page);
+  await expect.poll(() => page.evaluate(() => window.outputProbe?.ready)).toBe(true);
   await scrollChapter(page, 1);
   await page.waitForTimeout(180); // let the activation cue finish before sampling chapters
   for (const index of [2, 3, 2, 1, 2, 3]) {
