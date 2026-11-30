@@ -18,6 +18,27 @@ const GUARD_MS = 50;
 
 let enabled = false;
 let ctx: AudioContext | null = null;
+let unavailable = false;
+let resumeDenied = false;
+let resumeAttempt: { audio: AudioContext; started: number; gesture: boolean } | null = null;
+let pendingCue: { name: CueName; at: number } | null = null;
+const listeners = new Set<() => void>();
+
+export function soundState() {
+  if (unavailable) return "unavailable";
+  if (!enabled) return "muted";
+  if (ctx?.state === "running") return "ready";
+  return resumeDenied ? "blocked" : "waiting";
+}
+
+export function watchSound(listener: () => void) {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+}
+
+function notifySound() {
+  for (const listener of listeners) listener();
+}
 let master: GainNode | null = null;
 let noiseBuf: AudioBuffer | null = null;
 /* Tracked voices remember their scheduled end time: pruning is deterministic
@@ -49,7 +70,8 @@ export function setSoundEnabled(on: boolean) {
   enabled = on;
   if (on) soundEnabledAtMs = performance.now();
   persist();
-  if (!on) cancelVoices();
+  if (!on) pauseSoundSession();
+  notifySound();
 }
 
 function cancelVoices() {
@@ -68,30 +90,66 @@ function pruneVoices(c: AudioContext) {
 
 function ensureCtx(): AudioContext | null {
   try {
-    if (!ctx) {
-      const AC =
-        window.AudioContext ||
+    if (!ctx || ctx.state === "closed") {
+      const AC = window.AudioContext ||
         (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-      if (!AC) return null;
-      ctx = new AC({ latencyHint: "interactive" });
-      master = ctx.createGain();
-      master.gain.value = MASTER_GAIN;
-      const lp = ctx.createBiquadFilter();
+      if (!AC) { unavailable = true; notifySound(); return null; }
+      const audio = new AC({ latencyHint: "interactive" });
+      const gain = audio.createGain();
+      gain.gain.value = MASTER_GAIN;
+      const lp = audio.createBiquadFilter();
       lp.type = "lowpass";
       lp.frequency.value = MASTER_LP;
-      master.connect(lp);
-      lp.connect(ctx.destination);
+      gain.connect(lp);
+      lp.connect(audio.destination);
+      master = gain;
+      ctx = audio;
+      notifySound();
+      audio.onstatechange = () => {
+        if (audio !== ctx) return;
+        if (audio.state === "running") { resumeDenied = false; flushPending(audio); }
+        notifySound();
+      };
     }
     return ctx;
   } catch {
+    resumeDenied = true;
+    notifySound();
     return null;
   }
 }
 
-export function unlockSound() {
-  if (!enabled) return;
-  const audio = ensureCtx();
-  if (audio && audio.state !== "running") void audio.resume().catch(() => {});
+export function pauseSoundSession() {
+  pendingCue = null;
+  resumeAttempt = null;
+  cancelVoices();
+}
+
+function flushPending(audio: AudioContext) {
+  const cue = pendingCue;
+  pendingCue = null;
+  if (cue && enabled && !document.hidden && performance.now() - cue.at < 250) emitCue(cue.name, audio);
+}
+
+// Only trusted input may create a context. Returning to a visible page can
+// resume an existing one. A stalled browser promise must not lock out later taps.
+export function unlockSound(create = true) {
+  if (!enabled || unavailable || document.hidden) return;
+  const audio = create ? ensureCtx() : ctx;
+  if (!audio) return;
+  if (audio.state === "running") return;
+  const now = performance.now();
+  if (resumeAttempt?.audio === audio && now - resumeAttempt.started < 750 && (!create || resumeAttempt.gesture)) return;
+  const attempt = { audio, started: now, gesture: create };
+  resumeAttempt = attempt;
+  const finish = () => {
+    if (resumeAttempt !== attempt) return;
+    resumeAttempt = null;
+    resumeDenied = audio.state !== "running";
+    if (ctx === audio && audio.state === "running") flushPending(audio);
+    notifySound();
+  };
+  try { void audio.resume().then(finish, finish); } catch { finish(); }
 }
 
 function ensureNoise(c: AudioContext): AudioBuffer {
@@ -261,57 +319,25 @@ function scheduleAndCount(name: CueName, c: AudioContext) {
   }
 }
 
-let staleResumes = 0;
 let soundEnabledAtMs = 0;
 
 export function soundEnabledAt() {
   return soundEnabledAtMs;
 }
 
-export function playCue(name: CueName) {
-  if (!enabled) return;
-  if (navigator.userActivation && !navigator.userActivation.hasBeenActive) return;
+function emitCue(name: CueName, audio: AudioContext) {
   const now = performance.now();
-  if (last[name] && now - (last[name] as number) < GUARD_MS) return;
-  const c = ensureCtx();
-  if (!c) return;
-  // Chrome can leave the context suspended between gestures; resume first and
-  // schedule after the resume completes so the cue is never silently dropped.
-  if (c.state !== "running") {
-    if (c.state === "suspended" || c.state === "interrupted") {
-      void c
-        .resume()
-        .then(() => {
-          if (!enabled || ctx !== c || document.hidden) return;
-          if (c.state === "running") {
-            staleResumes = 0;
-            last[name] = performance.now();
-            scheduleAndCount(name, c);
-            return;
-          }
-          // A context that refuses to wake up gets rebuilt — no refresh needed.
-          staleResumes++;
-          if (staleResumes >= 2) {
-            staleResumes = 0;
-            try { void ctx?.close(); } catch {}
-            ctx = null;
-            master = null;
-            noiseBuf = null;
-            active = [];
-            const fresh = ensureCtx();
-            if (fresh && fresh.state === "running") {
-              last[name] = performance.now();
-              scheduleAndCount(name, fresh);
-            }
-          }
-        })
-        .catch(() => {});
-    }
-    return;
-  }
-  staleResumes = 0;
-  last[name] = performance.now();
-  scheduleAndCount(name, c);
+  const previous = last[name];
+  if (previous !== undefined && now - previous < GUARD_MS) return;
+  last[name] = now;
+  scheduleAndCount(name, audio);
+}
+
+export function playCue(name: CueName) {
+  if (!enabled || document.hidden || !ctx || unavailable) return;
+  if (ctx.state === "running") { emitCue(name, ctx); return; }
+  // Keep only the current interaction while its activation is settling.
+  if (resumeAttempt) pendingCue = { name, at: performance.now() };
 }
 
 /* Offline render of one cue for signal verification (tests). */

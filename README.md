@@ -39,6 +39,12 @@ npm start
 
 The production tests start a temporary local server. To run them against a deployment, set `PORTFOLIO_TEST_URL` to its origin first.
 
+### Browser checks
+
+After building, run `npx playwright install firefox webkit` and `npm run test:browser`. The matrix uses installed Chrome and Edge, Playwright Firefox, and WebKit, each with desktop and touch layouts. To run one project, use for example `npm run test:browser -- --project=Chrome-touch`. Set `PORTFOLIO_TEST_URL` to repeat the same checks against the published site.
+
+Audio assertions sample the master output before the speakers. Some WebKit builds (including Windows) lack Web Audio. Use a Linux or macOS WebKit build for the audio cases. Keep physical iOS Safari and Android checks separate from the emulated results, especially for interruptions, hardware output and power saving.
+
 ## Project structure
 
 | Path | Purpose |

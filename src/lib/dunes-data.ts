@@ -44,6 +44,10 @@ interface Strings {
   play: string;
   lang: string;
   soundLabel: string;
+  soundUnlock: string;
+  soundUnavailable: string;
+  soundBlocked: string;
+  systemMotion: string;
   soundOnTitle: string;
   soundOffTitle: string;
   nav: string;
@@ -121,6 +125,10 @@ const ar: Strings = {
   play: "تشغيل الحركة",
   lang: "English",
   soundLabel: "الصوت",
+  soundUnlock: "المس لتفعيل الصوت",
+  soundBlocked: "المتصفح موقف الصوت. تقدر تعيد المحاولة.",
+  soundUnavailable: "المتصفح لا يدعم الصوت",
+  systemMotion: "تقليل الحركة مفعّل من الجهاز",
   soundOnTitle: "تشغيل الصوت",
   soundOffTitle: "كتم الصوت",
   nav: "التنقل الرئيسي",
@@ -211,6 +219,10 @@ const en: Strings = {
   play: "Play motion",
   lang: "العربية",
   soundLabel: "Sound",
+  soundUnlock: "Tap to enable sound",
+  soundBlocked: "Your browser paused audio. Tap to retry.",
+  soundUnavailable: "Audio unavailable in this browser",
+  systemMotion: "Reduced motion is on in system settings",
   soundOnTitle: "Enable sound",
   soundOffTitle: "Mute sound",
   nav: "Main navigation",

@@ -135,7 +135,10 @@ export function Experience({ locale }: { locale: Locale }) {
         <div className="story-sticky">
           <div className="story-side">
             <h2 id="experienceTitle">{t.storyTitle}</h2>
-            <p className="story-intro">{t.storyIntro}</p>
+            <p className="story-intro">{t.storyIntro}{" "}
+              <button type="button" id="sound-unlock" className="sound-unlock" hidden>{t.soundUnlock}</button>
+              <span id="sound-feedback" role="status" />
+            </p>
             <div className="story-index">
               {t.chapters.map((label, i) => (
                 <button type="button" key={label} data-chapter={i} aria-controls={`chapter-${i + 1}`}>{label}</button>
