@@ -345,7 +345,10 @@ export default function Runtime({ locale, projects }: RuntimeProps) {
     function paint(time: number) {
       frame = 0;
       if (document.hidden) return;
-      const resting = paused || reduced.matches;
+      // Some mobile engines deliver the media-query event late during rotation.
+      // Reconcile with the current preference on our existing paint loop as well.
+      if (paused !== (userPaused || reduced.matches)) setPaused(userPaused, false);
+      const resting = paused;
       const interval = 1000 / (pointer.active ? 42 : width < 680 ? 24 : 30);
       if (!resting && previous && time - previous < interval - 2) { requestPaint(); return; }
       const dt = resting ? 0 : clamp((time - (previous || time - 17)) / 1000, 0, 0.075);
@@ -720,6 +723,7 @@ export default function Runtime({ locale, projects }: RuntimeProps) {
     const chapters = [...storySec.querySelectorAll<HTMLElement>(".chapter")];
     const chapterBtns = [...storySec.querySelectorAll<HTMLElement>("[data-chapter]")];
     let scrollStory = false, storyPx = 0, storyTravel = 1, storyFrame = 0, storySizing = 0, previousBeat = -1;
+    let paintedScrollY = scrollY;
     let lastStoryChapter = -1; // last cued chapter; -1 = nothing cued yet (no cue at load)
     const sceneTints = ["#95b8a524", "#789bc32b", "#e6ab5826", "#b991cc2c", "#f5c4832e"];
     function selectChapter(index: number, cue: boolean) {
@@ -735,6 +739,7 @@ export default function Runtime({ locale, projects }: RuntimeProps) {
     }
     function paintStory(cue = true) {
       storyFrame = 0;
+      paintedScrollY = scrollY;
       if (!scrollStory) {
         const middle = (mast.offsetHeight + innerHeight) / 2;
         const bounds = chapters.map(card => card.getBoundingClientRect());
@@ -792,8 +797,10 @@ export default function Runtime({ locale, projects }: RuntimeProps) {
       } else if (oldMode) {
         chapters.forEach(card => { card.removeAttribute("style"); card.removeAttribute("aria-hidden"); });
       }
+      const scrolled = scrollY !== paintedScrollY;
       if (oldMode !== scrollStory && keepPlace) goToChapter(lastStoryChapter, false);
-      paintStory(false);
+      // Chrome and WebKit can deliver a viewport resize in the same frame as a swipe.
+      paintStory(oldMode === scrollStory && scrolled);
     }
     function scheduleStoryMeasure() {
       cancelAnimationFrame(storySizing);

@@ -27,8 +27,9 @@ async function activate(page) {
   await expect(page.locator("#sound-unlock")).toBeHidden();
 }
 
-async function scrollChapter(page, index) {
-  await page.evaluate(i => {
+async function scrollChapter(page, index, resizeAlongsideScroll = false) {
+  await page.evaluate(([i, resize]) => {
+    if (resize) window.dispatchEvent(new Event("resize"));
     const track = document.querySelector(".story-track");
     const pin = document.querySelector(".story-sticky");
     const cards = document.querySelectorAll(".chapter");
@@ -38,7 +39,7 @@ async function scrollChapter(page, index) {
       const top = track.getBoundingClientRect().top + scrollY - parseFloat(getComputedStyle(pin).top);
       window.scrollTo({ top: top + parseFloat(track.style.getPropertyValue("--travel")) * i / (cards.length - 1), behavior: "instant" });
     }
-  }, index);
+  }, [index, resizeAlongsideScroll]);
   await expect(page.locator('[data-chapter="' + index + '"]')).toHaveAttribute("aria-current", "step");
 }
 
@@ -48,14 +49,17 @@ test("first scroll is independent of audio activation; repeated chapters emit li
     const connect = AudioNode.prototype.connect;
     AudioNode.prototype.connect = function (target, ...args) {
       if (target === this.context.destination && this.context instanceof AudioContext && !window.outputProbe) {
-        const analyser = this.context.createAnalyser();
-        analyser.fftSize = 8192;
-        connect.call(this, analyser);
-        const buffer = new Float32Array(analyser.fftSize);
-        window.outputProbe = () => {
-          analyser.getFloatTimeDomainData(buffer);
-          return buffer.some(value => Math.abs(value) > 0.0001);
+        // Monitor each rendered buffer. Animation frames can miss an entire 39 ms note.
+        const monitor = this.context.createScriptProcessor(1024, 1, 1);
+        window.outputProbe = { buffersWithSignal: 0, monitor };
+        monitor.onaudioprocess = event => {
+          if (event.inputBuffer.getChannelData(0).some(value => Math.abs(value) > 0.0001)) {
+            window.outputProbe.buffersWithSignal++;
+          }
+          // The monitor adds silence alongside the original, unmodified output path.
         };
+        connect.call(this, monitor);
+        connect.call(monitor, target);
       }
       return connect.call(this, target, ...args);
     };
@@ -68,22 +72,13 @@ test("first scroll is independent of audio activation; repeated chapters emit li
   expect(await count(page, "tap")).toBe(0);
   await activate(page);
   await scrollChapter(page, 1);
+  await page.waitForTimeout(180); // let the activation cue finish before sampling chapters
   for (const index of [2, 3, 2, 1, 2, 3]) {
     const prior = await count(page, "tap");
-    await expect.poll(() => page.evaluate(() => window.outputProbe?.() ?? false)).toBe(false);
-    // Sample inside the browser so a slow automation connection cannot miss a 39 ms note.
-    await page.evaluate(() => {
-      window.sawSignal = false;
-      const until = performance.now() + 1500;
-      const sample = () => {
-        if (window.outputProbe?.()) window.sawSignal = true;
-        else if (performance.now() < until) requestAnimationFrame(sample);
-      };
-      requestAnimationFrame(sample);
-    });
-    await scrollChapter(page, index);
+    const signal = await page.evaluate(() => window.outputProbe.buffersWithSignal);
+    await scrollChapter(page, index, index === 3);
     await expect.poll(() => count(page, "tap")).toBe(prior + 1);
-    await expect.poll(() => page.evaluate(() => window.sawSignal)).toBe(true);
+    await expect.poll(() => page.evaluate(() => window.outputProbe.buffersWithSignal)).toBeGreaterThan(signal);
     await page.waitForTimeout(120); // space cues beyond the synthesizer's repeat guard
   }
 });
@@ -232,7 +227,7 @@ test("section interactions, landing and gallery cues, keyboard, and language swi
   const check = async (selector, cue) => {
     const before = await count(page, cue);
     await press(page, selector);
-    await expect.poll(() => count(page, cue)).toBeGreaterThan(before);
+    await expect.poll(() => count(page, cue), { message: selector + " schedules " + cue }).toBeGreaterThan(before);
   };
   await check("#portrait-reveal", "portraitOpen");
   await expect(page.locator("#city-print")).toHaveAttribute("aria-hidden", "false");
@@ -248,6 +243,7 @@ test("section interactions, landing and gallery cues, keyboard, and language swi
   await check('[data-language-index="1"]', "detentFwd");
   await check("#lanyardHandle", "portraitOpen");
   await check("#mode", "themeLight");
+  await page.locator("#replay").evaluate(el => el.scrollIntoView({block: "center", behavior: "instant"}));
   await check("#replay", "replay");
   await page.locator(".card-wrap").first().evaluate(el => el.scrollIntoView({ block: "center", behavior: "instant" }));
   await expect.poll(() => count(page, "cardLand")).toBeGreaterThan(0);
