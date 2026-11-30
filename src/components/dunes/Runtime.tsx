@@ -15,7 +15,9 @@ import {
   isSoundEnabled,
   getStoredPreference,
   unlockSound,
-  soundEnabledAt,
+  pauseSoundSession,
+  watchSound,
+  soundState,
 } from "@/lib/dunes-sound";
 
 declare global {
@@ -52,7 +54,7 @@ export default function Runtime({ locale, projects }: RuntimeProps) {
 
     /* ── state ── */
     let mode: "dark" | "light" = root.dataset.mode === "light" ? "light" : "dark";
-    let paused = root.dataset.motion === "off" || reduced.matches;
+    let userPaused = false;
 
     root.lang = locale;
     root.dir = locale === "ar" ? "rtl" : "ltr";
@@ -60,8 +62,10 @@ export default function Runtime({ locale, projects }: RuntimeProps) {
     try {
       const prefs = JSON.parse(localStorage.getItem("portfolio-looks-v2") || "{}");
       if (prefs.mode === "dark" || prefs.mode === "light") mode = prefs.mode;
-      if (typeof prefs.paused === "boolean") paused = prefs.paused || reduced.matches;
+      if (typeof prefs.paused === "boolean") userPaused = prefs.paused;
     } catch { /* Storage may be unavailable in private browsing. */ }
+
+    let paused = userPaused || reduced.matches;
 
     /* ── sound toggle ── */
     const soundBtn = $("sound") as HTMLButtonElement | null;
@@ -69,27 +73,48 @@ export default function Runtime({ locale, projects }: RuntimeProps) {
       '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6 9H3v6h3l5 4V5z" fill="currentColor" stroke="none"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M18.5 5.5a9.5 9.5 0 0 1 0 13"/></svg>';
     const soundIconOff =
       '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6 9H3v6h3l5 4V5z" fill="currentColor" stroke="none"/><line x1="16" y1="9" x2="22" y2="15"/><line x1="22" y1="9" x2="16" y2="15"/></svg>';
+    const soundUnlock = $("sound-unlock") as HTMLButtonElement;
+    const soundFeedback = $("sound-feedback")!;
     function paintSound() {
       if (!soundBtn) return;
       const on = isSoundEnabled();
       soundBtn.setAttribute("aria-pressed", String(on));
-      soundBtn.title = on ? t.soundOffTitle : t.soundOnTitle;
+      const state = soundState();
+      if (state === "ready" && document.activeElement === soundUnlock) {
+        const chapter = document.querySelector<HTMLElement>("[data-chapter][aria-current=step]") ?? document.querySelector<HTMLElement>("[data-chapter]");
+        chapter?.focus({ preventScroll: true });
+      }
+      soundUnlock.hidden = state !== "waiting" && state !== "blocked";
+      const feedback = state === "blocked" ? t.soundBlocked : state === "unavailable" ? t.soundUnavailable : "";
+      if (soundFeedback.textContent !== feedback) soundFeedback.textContent = feedback;
+      soundBtn.disabled = state === "unavailable";
+      soundBtn.title = soundBtn.disabled ? t.soundUnavailable : on ? t.soundOffTitle : t.soundOnTitle;
+      soundBtn.setAttribute("aria-label", soundBtn.title);
       const icon = soundBtn.querySelector(".sound-icon");
       if (icon) icon.innerHTML = on ? soundIconOn : soundIconOff;
     }
     if (soundBtn) {
+      cleanups.push(watchSound(paintSound));
       setSoundEnabled(getStoredPreference());
       paintSound();
       const unlockOnGesture = (event: Event) => {
-        if (event.isTrusted && !(event.target instanceof Element && event.target.closest("#sound"))) unlockSound();
+        if (event.isTrusted && !(event.target instanceof Element && event.target.closest("#sound, #sound-unlock"))) unlockSound();
       };
       on(document, "pointerup", unlockOnGesture, { capture: true, passive: true });
+      on(document, "click", unlockOnGesture, { capture: true });
       on(document, "keydown", unlockOnGesture, { capture: true });
+      on(soundUnlock, "click", () => { unlockSound(); playCue("soundOn"); });
+      on(document, "visibilitychange", () => {
+        if (document.hidden) pauseSoundSession();
+        else unlockSound(false);
+      });
+      on(window, "pagehide", pauseSoundSession);
+      on(window, "pageshow", () => unlockSound(false));
       const soundClick = () => {
         const next = !isSoundEnabled();
         setSoundEnabled(next);
         paintSound();
-        if (next) playCue("soundOn");
+        if (next) { unlockSound(); playCue("soundOn"); }
       };
       soundBtn.addEventListener("click", soundClick);
       cleanups.push(() => soundBtn.removeEventListener("click", soundClick));
@@ -131,7 +156,7 @@ export default function Runtime({ locale, projects }: RuntimeProps) {
       try {
         localStorage.setItem(
           "portfolio-looks-v2",
-          JSON.stringify({ look: look.id, mode, lang: locale, paused })
+          JSON.stringify({ look: look.id, mode, lang: locale, paused: userPaused })
         );
       } catch {}
     }
@@ -139,13 +164,14 @@ export default function Runtime({ locale, projects }: RuntimeProps) {
     /* ── motion switch ── */
     function updateMotion() {
       root.dataset.motion = paused ? "off" : "on";
-      const label = t[paused ? "play" : "pause"];
-      const motion = $("motion");
+      const label = reduced.matches ? t.systemMotion : t[paused ? "play" : "pause"];
+      const motion = $("motion") as HTMLButtonElement | null;
       if (motion) {
         motion.querySelector(".motion-symbol")!.textContent = paused ? "▷" : "Ⅱ";
         motion.querySelector(".motion-word")!.textContent = label;
         motion.setAttribute("aria-label", label);
         motion.title = label;
+        motion.disabled = reduced.matches;
         motion.setAttribute("aria-pressed", String(paused));
       }
       const replay = $("replay") as HTMLButtonElement | null;
@@ -190,7 +216,6 @@ export default function Runtime({ locale, projects }: RuntimeProps) {
       depth: number; kind: number; phase: number; rate: number; lit: number; links: number;
     }[] = [];
     let width = 0, height = 0, rgb = accentRGB(), frame = 0, previous = 0;
-    let lastMotionPreference = reduced.matches;
     let gustX = 0, gustY = 0, lastPointerTime = 0, networkTime = 0;
     // Dwell tracking: how long the pointer has rested in one spot.
     let lastMoveTime = 0, lastMoveX = -1000, lastMoveY = -1000;
@@ -320,10 +345,6 @@ export default function Runtime({ locale, projects }: RuntimeProps) {
     function paint(time: number) {
       frame = 0;
       if (document.hidden) return;
-      if (lastMotionPreference !== reduced.matches) {
-        lastMotionPreference = reduced.matches;
-        if (lastMotionPreference) setPaused(true, false);
-      }
       const resting = paused || reduced.matches;
       const interval = 1000 / (pointer.active ? 42 : width < 680 ? 24 : 30);
       if (!resting && previous && time - previous < interval - 2) { requestPaint(); return; }
@@ -431,7 +452,7 @@ export default function Runtime({ locale, projects }: RuntimeProps) {
     function wireCards() {
       entriesObserver?.disconnect();
       const wrappers = [...document.querySelectorAll<HTMLElement>(".card-wrap")];
-      entriesObserver = new IntersectionObserver(
+      entriesObserver = typeof IntersectionObserver === "undefined" ? undefined : new IntersectionObserver(
         (entries) => {
           const arriving: HTMLElement[] = [];
           for (const item of entries) {
@@ -455,7 +476,7 @@ export default function Runtime({ locale, projects }: RuntimeProps) {
       );
       wrappers.forEach((el) => {
         const btn = el.querySelector(".project") as HTMLElement;
-        el.dataset.waiting = "";
+        if (entriesObserver) el.dataset.waiting = "";
         const focusin = () => {
           clearLanding(el);
           delete el.dataset.waiting;
@@ -464,7 +485,7 @@ export default function Runtime({ locale, projects }: RuntimeProps) {
         };
         el.addEventListener("focusin", focusin);
         cleanups.push(() => el.removeEventListener("focusin", focusin));
-        entriesObserver!.observe(el);
+        entriesObserver?.observe(el);
         btn.onpointerenter = (e) => { if ((e as PointerEvent).pointerType !== "touch") { cardActive(btn, true); tilt(btn, e as PointerEvent); } };
         btn.onpointermove = (e) => { if ((e as PointerEvent).pointerType !== "touch") tilt(btn, e as PointerEvent); };
         btn.onpointerdown = (e) => { if ((e as PointerEvent).pointerType === "touch") { cardActive(btn, true); tilt(btn, e as PointerEvent); } };
@@ -633,11 +654,12 @@ export default function Runtime({ locale, projects }: RuntimeProps) {
     /* ── motion pause / replay / mode ── */
     const entranceMotions = new Set<Animation>();
     function setPaused(value: boolean, remember = true) {
-      paused = value;
+      if (remember) userPaused = value;
+      paused = userPaused || reduced.matches;
       updateMotion();
       refreshObjects();
       scheduleReel();
-      if (value) {
+      if (paused) {
         for (const animation of entranceMotions) animation.cancel();
         stopBadge();
         projectFlight?.remove();
@@ -651,10 +673,7 @@ export default function Runtime({ locale, projects }: RuntimeProps) {
       requestPaint();
       if (remember) persist();
     }
-    const reducedChange = (e: MediaQueryListEvent) => {
-      lastMotionPreference = e.matches;
-      if (e.matches) setPaused(true, false);
-    };
+    const reducedChange = () => setPaused(userPaused, false);
     reduced.addEventListener("change", reducedChange);
     cleanups.push(() => reduced.removeEventListener("change", reducedChange));
 
@@ -703,21 +722,37 @@ export default function Runtime({ locale, projects }: RuntimeProps) {
     let scrollStory = false, storyPx = 0, storyTravel = 1, storyFrame = 0, storySizing = 0, previousBeat = -1;
     let lastStoryChapter = -1; // last cued chapter; -1 = nothing cued yet (no cue at load)
     const sceneTints = ["#95b8a524", "#789bc32b", "#e6ab5826", "#b991cc2c", "#f5c4832e"];
-    function paintStory() {
+    function selectChapter(index: number, cue: boolean) {
+      if (index === lastStoryChapter) return;
+      const changed = lastStoryChapter >= 0;
+      lastStoryChapter = index;
+      storyPin.style.setProperty("--scene-glow", sceneTints[index]);
+      chapters.forEach((card, i) => {
+        card.classList.toggle("chapter-current", i === index);
+        chapterBtns[i].setAttribute("aria-current", i === index ? "step" : "false");
+      });
+      if (cue && changed) playCue("tap");
+    }
+    function paintStory(cue = true) {
       storyFrame = 0;
-      if (!scrollStory) return;
+      if (!scrollStory) {
+        const middle = (mast.offsetHeight + innerHeight) / 2;
+        const bounds = chapters.map(card => card.getBoundingClientRect());
+        if (bounds[0].top > middle || bounds.at(-1)!.bottom < middle) return;
+        // In a two-column row, retain the chapter chosen with its button.
+        let best = lastStoryChapter < 0 ? 0 : lastStoryChapter;
+        const distance = (r: DOMRect) => Math.max(r.top - middle, middle - r.bottom, 0);
+        bounds.forEach((r, i) => { if (distance(r) < distance(bounds[best])) best = i; });
+        selectChapter(best, cue);
+        return;
+      }
+      const track = storyTrack.getBoundingClientRect();
       const progress =
-        clamp((storyPx - storyTrack.getBoundingClientRect().top) / storyTravel, 0, 1) * (chapters.length - 1);
+        clamp((storyPx - track.top) / storyTravel, 0, 1) * (chapters.length - 1);
       if (progress === previousBeat) return;
       previousBeat = progress;
       const active = Math.round(progress);
-      // Chapter step cue: once per actual chapter change while scrolling.
-      // A change that happened while muted does not fire a late cue after opt-in.
-      if (active !== lastStoryChapter) {
-        if (lastStoryChapter >= 0 && performance.now() >= soundEnabledAt() - 60) playCue("tap");
-        lastStoryChapter = active;
-      }
-      storyPin.style.setProperty("--scene-glow", sceneTints[active]);
+      selectChapter(active, cue && track.top < innerHeight && track.bottom > mast.offsetHeight);
       chapters.forEach((card, i) => {
         const offset = i - progress, front = clamp(offset, 0, 1), back = clamp(-offset, 0, 1);
         const hidden = offset > 1.12 || offset < -2;
@@ -730,41 +765,35 @@ export default function Runtime({ locale, projects }: RuntimeProps) {
         card.style.zIndex = String(i === active ? chapters.length + 2 : i + 1);
         if (i === active) card.style.opacity = "1";
         card.setAttribute("aria-hidden", String(i !== active));
-        chapterBtns[i].setAttribute("aria-current", i === active ? "step" : "false");
       });
     }
-    function scheduleStoryPaint() { if (scrollStory && !storyFrame) storyFrame = requestAnimationFrame(paintStory); }
+    function scheduleStoryPaint() {
+      if (!storyFrame) storyFrame = requestAnimationFrame(() => paintStory());
+    }
     function measureStory() {
       previousBeat = -1;
-      lastStoryChapter = -1;
-      const use = allowDepth() && innerHeight >= 490;
-      if (use !== scrollStory) storySec.classList.toggle("story-mode", use);
-      scrollStory = use;
-      if (!use) {
-        chapters.forEach((c) => {
-          c.style.removeProperty("transform");
-          c.style.removeProperty("opacity");
-          c.style.removeProperty("z-index");
-          c.removeAttribute("aria-hidden");
-        });
-        chapterBtns.forEach((b) => b.removeAttribute("aria-current"));
-        return;
-      }
+      const oldMode = scrollStory;
+      const current = chapters[lastStoryChapter];
+      const oldRect = current?.getBoundingClientRect();
+      const keepPlace = oldRect && oldRect.top < innerHeight * 0.75 && oldRect.bottom > mast.offsetHeight;
+      const viewport = Math.min(innerHeight, window.visualViewport?.height ?? innerHeight);
+      const head = mast.offsetHeight + 8;
+      scrollStory = allowDepth() && viewport >= 490;
+      storySec.classList.toggle("story-mode", scrollStory);
       const height = storyPin.offsetHeight;
-      const headerSpace = mast.offsetHeight + 8;
-      storyPx = Math.max(headerSpace, Math.min(innerHeight * 0.17, (innerHeight - height) * 0.45));
-      if (height > innerHeight - headerSpace) {
-        storySec.classList.remove("story-mode");
-        scrollStory = false;
-        chapters.forEach((c) => { c.removeAttribute("style"); c.removeAttribute("aria-hidden"); });
-        chapterBtns.forEach((b) => b.removeAttribute("aria-current"));
-        return;
+      scrollStory = scrollStory && height <= viewport - head;
+      storySec.classList.toggle("story-mode", scrollStory);
+      if (scrollStory) {
+        storyPx = Math.max(head, Math.min(viewport * 0.17, (viewport - height) * 0.45));
+        storyTravel = (chapters.length - 1) * clamp(viewport * 0.62, 275, 530);
+        storyTrack.style.setProperty("--chapter-height", height + "px");
+        storyTrack.style.setProperty("--travel", storyTravel + "px");
+        storyTrack.style.setProperty("--sticky-top", storyPx + "px");
+      } else if (oldMode) {
+        chapters.forEach(card => { card.removeAttribute("style"); card.removeAttribute("aria-hidden"); });
       }
-      storyTravel = (chapters.length - 1) * clamp(innerHeight * 0.62, 275, 530);
-      storyTrack.style.setProperty("--chapter-height", height + "px");
-      storyTrack.style.setProperty("--travel", storyTravel + "px");
-      storyTrack.style.setProperty("--sticky-top", storyPx + "px");
-      paintStory();
+      if (oldMode !== scrollStory && keepPlace) goToChapter(lastStoryChapter, false);
+      paintStory(false);
     }
     function scheduleStoryMeasure() {
       cancelAnimationFrame(storySizing);
@@ -772,19 +801,23 @@ export default function Runtime({ locale, projects }: RuntimeProps) {
     }
     on(window, "scroll", scheduleStoryPaint, { passive: true });
     on(window, "resize", scheduleStoryMeasure);
-    document.fonts.ready.then(scheduleStoryMeasure);
-    chapterBtns.forEach((b, i) => {
-      b.onclick = () => {
-        if (!scrollStory) {
-          chapters[i].scrollIntoView({ behavior: "instant" as ScrollBehavior, block: "center" });
-          playCue("tap");
-          return;
-        }
-        const pos = scrollY + storyTrack.getBoundingClientRect().top - storyPx + (storyTravel * i) / (chapters.length - 1);
-        window.scrollTo({ top: pos, behavior: "instant" as ScrollBehavior });
-        paintStory(); // chapter change is cued inside paintStory
-      };
-    });
+    const viewport = window.visualViewport;
+    viewport?.addEventListener("resize", scheduleStoryMeasure);
+    cleanups.push(() => viewport?.removeEventListener("resize", scheduleStoryMeasure));
+    let mounted = true;
+    document.fonts.ready.then(() => { if (mounted) scheduleStoryMeasure(); });
+    cleanups.push(() => { mounted = false; });
+    function goToChapter(index: number, cue: boolean) {
+      if (scrollStory) {
+        const top = scrollY + storyTrack.getBoundingClientRect().top - storyPx + storyTravel * index / (chapters.length - 1);
+        window.scrollTo({ top, behavior: "instant" });
+        paintStory(cue);
+      } else {
+        selectChapter(index, cue);
+        chapters[index].scrollIntoView({ behavior: "instant", block: "center" });
+      }
+    }
+    chapterBtns.forEach((button, i) => { button.onclick = () => goToChapter(i, true); });
 
     /* ── exam journey stops ── */
     let stopIndex = 0;
@@ -1105,12 +1138,12 @@ export default function Runtime({ locale, projects }: RuntimeProps) {
       [document.querySelector(".folio-paper")!, "perspective(900px) rotateY(calc(var(--fold) * 20deg)) translateY(12px)", "none"],
       [document.querySelector(".lang-instrument")!, "perspective(600px) rotateX(-17deg) translateZ(-22px)", "none"],
     ];
-    const entranceObserver = new IntersectionObserver(
+    const entranceObserver = typeof IntersectionObserver === "undefined" ? undefined : new IntersectionObserver(
       (entries) => {
         for (const entry of entries) {
           if (!entry.isIntersecting) continue;
           const el = entry.target;
-          entranceObserver.unobserve(el);
+          entranceObserver?.unobserve(el);
           if (!allowDepth()) continue;
           if (el === lanyard) {
             if (!badgeDrag) {
@@ -1133,8 +1166,8 @@ export default function Runtime({ locale, projects }: RuntimeProps) {
       },
       { threshold: 0.32 }
     );
-    for (const [el] of entranceViews) entranceObserver.observe(el);
-    entranceObserver.observe(lanyard);
+    for (const [el] of entranceViews) entranceObserver?.observe(el);
+    entranceObserver?.observe(lanyard);
 
     /* ── Mansoura postcard reveal ── */
     const cityDialog = $("city-map") as HTMLDialogElement;
@@ -1307,24 +1340,11 @@ export default function Runtime({ locale, projects }: RuntimeProps) {
       scheduleStoryMeasure();
     });
     mastSize.observe(mast);
+    mastSize.observe(storyPin);
     cleanups.push(() => mastSize.disconnect());
     motionButton.onclick = () => {
-      const chapter = scrollStory
-        ? chapters.find((c) => c.getAttribute("aria-hidden") === "false")
-        : chapters.find((c) => {
-            const r = c.getBoundingClientRect();
-            return r.top < innerHeight * 0.55 && r.bottom > innerHeight * 0.55;
-          });
-      const rect = chapter?.getBoundingClientRect();
-      const onScreen = rect && rect.top < innerHeight * 0.85 && rect.bottom > innerHeight * 0.15;
-      setPaused(!paused);
+      setPaused(!userPaused);
       playCue(paused ? "motionOff" : "motionOn");
-      if (onScreen && chapter) {
-        requestAnimationFrame(() => {
-          if (scrollStory) chapterBtns[chapters.indexOf(chapter)].click();
-          else chapter.scrollIntoView({ behavior: "instant" as ScrollBehavior, block: "center" });
-        });
-      }
     };
 
     /* ── boot ── */
@@ -1360,7 +1380,7 @@ export default function Runtime({ locale, projects }: RuntimeProps) {
       cancelAnimationFrame(badgeFrame);
       cancelAnimationFrame(reelFrame);
       entriesObserver?.disconnect();
-      entranceObserver.disconnect();
+      entranceObserver?.disconnect();
       for (const cleanup of cleanups.reverse()) cleanup();
     };
   }, [locale, projects]);

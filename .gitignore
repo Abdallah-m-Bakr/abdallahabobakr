@@ -60,6 +60,8 @@ desktop.ini
 
 # ── 8. Testing (ملفات الاختبار) ──
 # تقارير تغطية الاختبارات (Coverage Reports)
+/test-results/
+/playwright-report/
 /coverage
 .nyc_output
 

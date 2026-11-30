@@ -1,0 +1,268 @@
+import { expect, test } from "@playwright/test";
+
+test.beforeEach(async ({ page }, info) => {
+  const audioSupported = await page.evaluate(() => Boolean(window.AudioContext || window.webkitAudioContext));
+  test.skip(!audioSupported && !/unavailable|JavaScript/i.test(info.title),
+    "This browser build has no Web Audio API; run the audio matrix in a WebKit build with audio support.");
+});
+
+async function load(page, locale = "ar") {
+  await page.goto("/" + locale);
+  await expect(page.locator("main")).toHaveClass(/obj-live/);
+  await page.evaluate(() => document.fonts.ready.then(() => true));
+}
+
+async function press(page, selector) {
+  const control = page.locator(selector).first();
+  if (test.info().project.use.hasTouch) await control.tap();
+  else await control.click();
+}
+
+const count = (page, cue) => page.evaluate(name => window.__dunesSound.stats.perCue[name] || 0, cue);
+const state = page => page.evaluate(() => window.__dunesSound.ctxState());
+
+async function activate(page) {
+  await press(page, "#sound-unlock");
+  await expect.poll(() => state(page)).toBe("running");
+  await expect(page.locator("#sound-unlock")).toBeHidden();
+}
+
+async function scrollChapter(page, index) {
+  await page.evaluate(i => {
+    const track = document.querySelector(".story-track");
+    const pin = document.querySelector(".story-sticky");
+    const cards = document.querySelectorAll(".chapter");
+    if (!document.querySelector(".story-mode")) {
+      cards[i].scrollIntoView({ block: "center", behavior: "instant" });
+    } else {
+      const top = track.getBoundingClientRect().top + scrollY - parseFloat(getComputedStyle(pin).top);
+      window.scrollTo({ top: top + parseFloat(track.style.getPropertyValue("--travel")) * i / (cards.length - 1), behavior: "instant" });
+    }
+  }, index);
+  await expect(page.locator('[data-chapter="' + index + '"]')).toHaveAttribute("aria-current", "step");
+}
+
+test("first scroll is independent of audio activation; repeated chapters emit live audio", async ({ page }) => {
+  // Sample the actual master output before the destination, without opening another context.
+  await page.addInitScript(() => {
+    const connect = AudioNode.prototype.connect;
+    AudioNode.prototype.connect = function (target, ...args) {
+      if (target === this.context.destination && this.context instanceof AudioContext && !window.outputProbe) {
+        const analyser = this.context.createAnalyser();
+        analyser.fftSize = 8192;
+        connect.call(this, analyser);
+        const buffer = new Float32Array(analyser.fftSize);
+        window.outputProbe = () => {
+          analyser.getFloatTimeDomainData(buffer);
+          return buffer.some(value => Math.abs(value) > 0.0001);
+        };
+      }
+      return connect.call(this, target, ...args);
+    };
+  });
+  await load(page);
+  await expect(page.locator("#sound-unlock")).toBeVisible();
+  await scrollChapter(page, 0);
+  await scrollChapter(page, 1);
+  expect(await state(page)).toBe("none");
+  expect(await count(page, "tap")).toBe(0);
+  await activate(page);
+  await scrollChapter(page, 1);
+  for (const index of [2, 3, 2, 1, 2, 3]) {
+    const prior = await count(page, "tap");
+    await expect.poll(() => page.evaluate(() => window.outputProbe?.() ?? false)).toBe(false);
+    // Sample inside the browser so a slow automation connection cannot miss a 39 ms note.
+    await page.evaluate(() => {
+      window.sawSignal = false;
+      const until = performance.now() + 1500;
+      const sample = () => {
+        if (window.outputProbe?.()) window.sawSignal = true;
+        else if (performance.now() < until) requestAnimationFrame(sample);
+      };
+      requestAnimationFrame(sample);
+    });
+    await scrollChapter(page, index);
+    await expect.poll(() => count(page, "tap")).toBe(prior + 1);
+    await expect.poll(() => page.evaluate(() => window.sawSignal)).toBe(true);
+    await page.waitForTimeout(120); // space cues beyond the synthesizer's repeat guard
+  }
+});
+
+test("short viewport, rotation, resized toolbar and reduced motion keep chapters readable", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 600 });
+  await load(page);
+  await activate(page);
+  await expect(page.locator("#experience")).not.toHaveClass(/story-mode/);
+  await scrollChapter(page, 0);
+  await scrollChapter(page, 1);
+  const card = page.locator("#chapter-2");
+  await expect(card).toHaveCSS("animation-name", "chapter-enter");
+  expect(await card.evaluate(el => getComputedStyle(el).visibility)).toBe("visible");
+  const before = await count(page, "tap");
+  await page.setViewportSize({ width: 360, height: 590 });
+  await expect(page.locator('[data-chapter="1"]')).toHaveAttribute("aria-current", "step");
+  expect(await count(page, "tap")).toBe(before);
+  await page.setViewportSize({ width: 844, height: 390 });
+  await scrollChapter(page, 2);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await expect(page.locator("html")).toHaveAttribute("data-motion", "off");
+  await expect(page.locator("#motion")).toBeDisabled();
+  const mutedMotionCount = await count(page, "tap");
+  await press(page, '[data-chapter="4"]');
+  await expect(page.locator("#chapter-5")).toHaveCSS("animation-name", "none");
+  await expect.poll(() => count(page, "tap")).toBeGreaterThan(mutedMotionCount);
+  await expect(page.locator(".chapter[aria-hidden=true]")).toHaveCount(0);
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await expect(page.locator("html")).toHaveAttribute("data-motion", "on");
+  await press(page, "#motion");
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await expect(page.locator("html")).toHaveAttribute("data-motion", "off");
+});
+
+for (const failure of ["denied", "unavailable", "pending"]) {
+  test("audio " + failure + " leaves motion and controls working", async ({ page }) => {
+    await page.addInitScript(kind => {
+      if (kind === "unavailable") {
+        Object.defineProperty(window, "AudioContext", { value: undefined });
+        Object.defineProperty(window, "webkitAudioContext", { value: undefined });
+        return;
+      }
+      const Native = window.AudioContext;
+      window.AudioContext = class extends Native {
+        get state() { return "suspended"; }
+        resume() {
+          return kind === "pending" ? new Promise(() => {}) : Promise.reject(new DOMException("Blocked", "NotAllowedError"));
+        }
+      };
+    }, failure);
+    await load(page);
+    await press(page, "#sound-unlock");
+    await scrollChapter(page, 0);
+    await scrollChapter(page, 2);
+    const active = page.locator("#chapter-3");
+    expect(await active.evaluate(el => getComputedStyle(el).transform !== "none" || getComputedStyle(el).animationName === "chapter-enter")).toBe(true);
+    expect(await count(page, "tap")).toBe(0);
+    if (failure === "unavailable") await expect(page.locator("#sound")).toBeDisabled();
+    else await expect(page.locator("#sound-unlock")).toBeVisible();
+    if (failure === "denied") await expect(page.locator("#sound-feedback")).not.toBeEmpty();
+    await press(page, "#skill-next");
+    await expect(page.locator('[data-skill="1"]')).toHaveAttribute("aria-pressed", "true");
+  });
+}
+
+test("a late resume drops old notes and plays the next chapter once", async ({ page }) => {
+  await page.addInitScript(() => {
+    const Native = window.AudioContext;
+    window.AudioContext = class extends Native {
+      held = true;
+      get state() { return this.held ? "suspended" : super.state; }
+      async resume() {
+        await super.resume();
+        if (this.held) await new Promise(done => {
+          window.releaseAudio = () => { this.held = false; done(); };
+        });
+      }
+    };
+  });
+  await load(page);
+  await press(page, "#sound-unlock");
+  await expect.poll(() => page.evaluate(() => typeof window.releaseAudio)).toBe("function");
+  await scrollChapter(page, 1);
+  await scrollChapter(page, 2);
+  await page.waitForTimeout(350); // older than the allowed resume-to-cue latency
+  await page.evaluate(() => window.releaseAudio());
+  await expect(page.locator("#sound-unlock")).toBeHidden();
+  expect(await count(page, "tap")).toBe(0);
+  expect(await count(page, "soundOn")).toBe(0);
+  await scrollChapter(page, 3);
+  await expect.poll(() => count(page, "tap")).toBe(1);
+});
+
+test("suspension, background lifecycle, mute and reload", async ({ page }) => {
+  await load(page, "en");
+  await activate(page);
+  await page.evaluate(() => window.__dunesSound.suspendCtx());
+  await expect.poll(() => state(page)).toBe("suspended");
+  await page.evaluate(() => {
+    Object.defineProperty(document, "hidden", { configurable: true, value: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  const n = await count(page, "tap");
+  await scrollChapter(page, 2);
+  expect(await count(page, "tap")).toBe(n);
+  await page.evaluate(() => {
+    delete document.hidden;
+    document.dispatchEvent(new Event("visibilitychange"));
+    window.dispatchEvent(new Event("pageshow"));
+  });
+  // Some engines require another gesture even after the page is visible again.
+  await page.keyboard.press("a");
+  await expect.poll(() => state(page)).toBe("running");
+  await press(page, "#sound");
+  await expect(page.locator("#sound")).toHaveAttribute("aria-pressed", "false");
+  const atMute = await count(page, "tap");
+  await scrollChapter(page, 3);
+  expect(await count(page, "tap")).toBe(atMute);
+  await page.reload();
+  await expect(page.locator("#sound")).toHaveAttribute("aria-pressed", "false");
+  await expect(page.locator("#sound-unlock")).toBeHidden();
+  await press(page, "#sound");
+  await expect.poll(() => count(page, "soundOn")).toBe(1);
+});
+
+test("slow scripts, missing image and missing observer keep story and projects usable", async ({ page }) => {
+  await page.route("**/*.js*", async route => {
+    await new Promise(done => setTimeout(done, 180));
+    await route.continue();
+  });
+  await page.route("**/profile/portrait-240.webp", route => route.abort());
+  await page.addInitScript(() => { delete window.IntersectionObserver; });
+  await load(page);
+  await activate(page);
+  await scrollChapter(page, 2);
+  await press(page, "[data-project]");
+  await expect(page.locator("#projectDialog")).toBeVisible();
+  await expect.poll(() => count(page, "open")).toBeGreaterThan(0);
+});
+
+test("section interactions, landing and gallery cues, keyboard, and language switch", async ({ page }) => {
+  await load(page, "en");
+  await activate(page);
+  const check = async (selector, cue) => {
+    const before = await count(page, cue);
+    await press(page, selector);
+    await expect.poll(() => count(page, cue)).toBeGreaterThan(before);
+  };
+  await check("#portrait-reveal", "portraitOpen");
+  await expect(page.locator("#city-print")).toHaveAttribute("aria-hidden", "false");
+  await check("#portrait-reveal", "portraitClose");
+  await check("#city-open", "mapOpen");
+  await expect(page.locator("#city-map")).toBeVisible();
+  await check("#close-map", "close");
+  await check('[data-stop="1"]', "tap");
+  await check("#skill-next", "detentFwd");
+  await check("#skill-prev", "detentBack");
+  await check("#folio-next", "folio");
+  await expect(page.locator('[data-leaf="1"]')).toHaveAttribute("aria-hidden", "false");
+  await check('[data-language-index="1"]', "detentFwd");
+  await check("#lanyardHandle", "portraitOpen");
+  await check("#mode", "themeLight");
+  await check("#replay", "replay");
+  await page.locator(".card-wrap").first().evaluate(el => el.scrollIntoView({ block: "center", behavior: "instant" }));
+  await expect.poll(() => count(page, "cardLand")).toBeGreaterThan(0);
+  await check("[data-project]", "open");
+  await check('[data-shot="1"]', "detentFwd");
+  await check("#caseClose", "close");
+  // Exercise link cues without leaving the portfolio or opening an external app.
+  for (const [link, cue] of [["#cv", "cv"], ["#email", "flick"], ["#whatsapp", "flick"]]) {
+    await page.locator(link).evaluate(el => el.addEventListener("click", event => event.preventDefault(), { once: true }));
+    await check(link, cue);
+  }
+  await page.locator("#sound").focus();
+  await page.keyboard.press("Space");
+  await expect(page.locator("#sound")).toHaveAttribute("aria-pressed", "false");
+  await press(page, "#lang");
+  await expect(page.locator("html")).toHaveAttribute("dir", "rtl");
+  await expect(page.locator("#sound")).toHaveAttribute("aria-pressed", "false");
+});
