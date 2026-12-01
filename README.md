@@ -25,7 +25,7 @@ npm ci
 npm run dev
 ```
 
-Open `http://localhost:3000`. The first visit uses English, the dark theme and enabled sound. The browser unlocks audio after interaction. The navigation controls remember the visitor’s language, theme, motion and sound preferences.
+Open `http://localhost:3000`. The first visit uses English, the dark theme and enabled sound. The site requests Web Audio playback on load and plays cues with the story and project animations whenever the browser permits autoplay. The navigation controls remember the visitor’s language, theme, motion and sound preferences.
 
 ## Check a production build
 
