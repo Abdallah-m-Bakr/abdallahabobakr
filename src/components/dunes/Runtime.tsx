@@ -73,18 +73,25 @@ export default function Runtime({ locale, projects }: RuntimeProps) {
       '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6 9H3v6h3l5 4V5z" fill="currentColor" stroke="none"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M18.5 5.5a9.5 9.5 0 0 1 0 13"/></svg>';
     const soundIconOff =
       '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6 9H3v6h3l5 4V5z" fill="currentColor" stroke="none"/><line x1="16" y1="9" x2="22" y2="15"/><line x1="22" y1="9" x2="16" y2="15"/></svg>';
-    const soundUnlock = $("sound-unlock") as HTMLButtonElement;
+    const intro = $("controls-intro")!;
+    function updateIntro() {
+      if (root.dataset.controlsIntro !== "new") return;
+      const text = isSoundEnabled() && !paused && soundState() !== "unavailable" ? t.controlsIntro : t.controlsGuide;
+      if (intro.textContent !== text) intro.textContent = text;
+    }
+    if (root.dataset.controlsIntro === "new") {
+      try { localStorage.setItem("dunes-controls-intro-seen", "1"); } catch { /* Private browsing may disable storage. */ }
+    }
+    function dismissIntro() {
+      delete root.dataset.controlsIntro;
+    }
     const soundFeedback = $("sound-feedback")!;
     function paintSound() {
       if (!soundBtn) return;
       const on = isSoundEnabled();
       soundBtn.setAttribute("aria-pressed", String(on));
       const state = soundState();
-      if (state === "ready" && document.activeElement === soundUnlock) {
-        const chapter = document.querySelector<HTMLElement>("[data-chapter][aria-current=step]") ?? document.querySelector<HTMLElement>("[data-chapter]");
-        chapter?.focus({ preventScroll: true });
-      }
-      soundUnlock.hidden = state !== "waiting" && state !== "blocked";
+      updateIntro();
       const feedback = state === "blocked" ? t.soundBlocked : state === "unavailable" ? t.soundUnavailable : "";
       if (soundFeedback.textContent !== feedback) soundFeedback.textContent = feedback;
       soundBtn.disabled = state === "unavailable";
@@ -98,12 +105,11 @@ export default function Runtime({ locale, projects }: RuntimeProps) {
       setSoundEnabled(getStoredPreference());
       paintSound();
       const unlockOnGesture = (event: Event) => {
-        if (event.isTrusted && !(event.target instanceof Element && event.target.closest("#sound, #sound-unlock"))) unlockSound();
+        if (event.isTrusted && !(event.target instanceof Element && event.target.closest("#sound"))) unlockSound();
       };
       on(document, "pointerup", unlockOnGesture, { capture: true, passive: true });
       on(document, "click", unlockOnGesture, { capture: true });
       on(document, "keydown", unlockOnGesture, { capture: true });
-      on(soundUnlock, "click", () => { unlockSound(); playCue("soundOn"); });
       on(document, "visibilitychange", () => {
         if (document.hidden) pauseSoundSession();
         else unlockSound(false);
@@ -111,9 +117,9 @@ export default function Runtime({ locale, projects }: RuntimeProps) {
       on(window, "pagehide", pauseSoundSession);
       on(window, "pageshow", () => unlockSound(false));
       const soundClick = () => {
+        dismissIntro();
         const next = !isSoundEnabled();
         setSoundEnabled(next);
-        paintSound();
         if (next) { unlockSound(); playCue("soundOn"); }
       };
       soundBtn.addEventListener("click", soundClick);
@@ -163,6 +169,7 @@ export default function Runtime({ locale, projects }: RuntimeProps) {
 
     /* ── motion switch ── */
     function updateMotion() {
+      updateIntro();
       root.dataset.motion = paused ? "off" : "on";
       const label = reduced.matches ? t.systemMotion : t[paused ? "play" : "pause"];
       const motion = $("motion") as HTMLButtonElement | null;
@@ -1350,6 +1357,7 @@ export default function Runtime({ locale, projects }: RuntimeProps) {
     mastSize.observe(storyPin);
     cleanups.push(() => mastSize.disconnect());
     motionButton.onclick = () => {
+      dismissIntro();
       setPaused(!userPaused);
       playCue(paused ? "motionOff" : "motionOn");
     };

@@ -66,7 +66,15 @@ export async function generateMetadata({
   };
 }
 
-const prePaint = `(function(){try{var s=JSON.parse(localStorage.getItem("portfolio-looks-v2")||"{}")||{};var r=document.documentElement;if(s.mode==="light"||s.mode==="dark")r.dataset.mode=s.mode;if(s.paused)r.dataset.motion="off"}catch(e){}})();`;
+const prePaint = `(function () {
+  var root = document.documentElement;
+  try {
+    if (!localStorage.getItem("dunes-controls-intro-seen")) root.dataset.controlsIntro = "new";
+    var prefs = JSON.parse(localStorage.getItem("portfolio-looks-v2") || "{}") || {};
+    if (prefs.mode === "light" || prefs.mode === "dark") root.dataset.mode = prefs.mode;
+    if (prefs.paused) root.dataset.motion = "off";
+  } catch { root.dataset.controlsIntro = "new"; }
+})();`;
 
 export default async function LocaleLayout({
   children,
@@ -171,7 +179,9 @@ export default async function LocaleLayout({
                 <Link className="tool" id="lang" href={locale === "ar" ? "/en" : "/ar"} scroll={false} prefetch={false} hrefLang={locale === "ar" ? "en" : "ar"} lang={locale === "ar" ? "en" : "ar"}>{t.lang}</Link>
               </div>
             </nav>
+            <p className="wrap" id="sound-feedback" role="status" />
           </header>
+          <p className="wrap controls-intro" id="controls-intro">{t.controlsIntro}</p>
           <main className="wrap" id="portfolio-main">{children}</main>
           <a className="whatsapp-float" href={site.whatsapp} target="_blank" rel="noopener noreferrer" aria-label={t.whatsapp} title={t.whatsapp}>
             <FaWhatsapp aria-hidden="true" />

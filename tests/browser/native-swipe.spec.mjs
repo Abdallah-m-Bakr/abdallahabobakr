@@ -3,7 +3,7 @@ import { test, expect } from "@playwright/test";
 test("native touch scrolling changes chapters before and after audio unlock", async ({ page, context }) => {
   await page.goto("/ar");
   await expect(page.locator("#experience")).toHaveClass(/story-mode/);
-  await expect(page.locator("#sound-unlock")).toBeVisible();
+  await expect(page.locator("#sound-unlock")).toHaveCount(0);
   const client = await context.newCDPSession(page);
   // CDP evaluates without granting a gesture, preserving autoplay policy while measuring.
   const read = async expression => (await client.send("Runtime.evaluate", {
@@ -28,7 +28,7 @@ test("native touch scrolling changes chapters before and after audio unlock", as
   await expect.poll(active).not.toBe("0");
   expect(await read("window.__dunesSound.ctxState()")).toBe("none");
   expect(await read("window.swipeEvents")).toEqual(["pointercancel"]);
-  await page.locator("#sound-unlock").tap();
+  await page.locator(".story-intro").tap();
   await expect.poll(() => read("window.__dunesSound.ctxState()")).toBe("running");
   await start();
   await expect.poll(active).toBe("0");

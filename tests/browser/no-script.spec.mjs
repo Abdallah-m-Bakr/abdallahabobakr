@@ -6,6 +6,6 @@ test("JavaScript unavailable leaves both languages and all story chapters readab
     await page.goto("/" + locale);
     await expect(page.locator(".chapter")).toHaveCount(5);
     for (const card of await page.locator(".chapter").all()) await expect(card).toBeVisible();
-    await expect(page.locator("#sound-unlock")).toBeHidden();
+    await expect(page.locator("#controls-intro")).toBeHidden();
   }
 });
