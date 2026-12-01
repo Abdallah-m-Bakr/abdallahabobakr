@@ -86,13 +86,33 @@ export default function Runtime({ locale, projects }: RuntimeProps) {
       delete root.dataset.controlsIntro;
     }
     const soundFeedback = $("sound-feedback")!;
+    const soundPrompt = $("sound-prompt") as HTMLButtonElement;
+    let promptTimer: number | undefined;
+    function syncSoundPrompt(state: ReturnType<typeof soundState>) {
+      if (state === "waiting" && soundPrompt.hidden) {
+        // A permitted context normally starts immediately. Avoid flashing the prompt.
+        promptTimer ??= window.setTimeout(() => {
+          promptTimer = undefined;
+          if (soundState() === "waiting") soundPrompt.hidden = false;
+        }, 250);
+        return;
+      }
+      window.clearTimeout(promptTimer);
+      promptTimer = undefined;
+      const hide = state !== "waiting" && state !== "blocked";
+      if (hide && document.activeElement === soundPrompt && soundPrompt.matches(":focus-visible")) {
+        soundBtn?.focus({ preventScroll: true });
+      }
+      soundPrompt.hidden = hide;
+    }
     function paintSound() {
       if (!soundBtn) return;
       const on = isSoundEnabled();
       soundBtn.setAttribute("aria-pressed", String(on));
       const state = soundState();
       updateIntro();
-      const feedback = state === "blocked" ? t.soundBlocked : state === "unavailable" ? t.soundUnavailable : "";
+      syncSoundPrompt(state);
+      const feedback = state === "unavailable" ? t.soundUnavailable : "";
       if (soundFeedback.textContent !== feedback) soundFeedback.textContent = feedback;
       soundBtn.disabled = state === "unavailable";
       soundBtn.title = soundBtn.disabled ? t.soundUnavailable : on ? t.soundOffTitle : t.soundOnTitle;
@@ -101,11 +121,12 @@ export default function Runtime({ locale, projects }: RuntimeProps) {
       if (icon) icon.innerHTML = on ? soundIconOn : soundIconOff;
     }
     if (soundBtn) {
+      cleanups.push(() => window.clearTimeout(promptTimer));
       cleanups.push(watchSound(paintSound));
       setSoundEnabled(getStoredPreference());
       startSound("automatic");
       const unlockOnGesture = (event: Event) => {
-        if (!event.isTrusted || (event.target instanceof Element && event.target.closest("#sound"))) return;
+        if (!event.isTrusted || (event.target instanceof Element && event.target.closest("#sound, #sound-prompt"))) return;
         // Browsers can cancel pointerup during a pan. Only the browser can grant activation.
         if (event.type === "touchend" && navigator.userActivation && !navigator.userActivation.isActive) return;
         startSound("gesture");
@@ -120,6 +141,10 @@ export default function Runtime({ locale, projects }: RuntimeProps) {
       });
       on(window, "pagehide", pauseSoundSession);
       on(window, "pageshow", () => startSound("automatic"));
+      on(soundPrompt, "click", () => {
+        startSound("gesture");
+        playCue("soundOn");
+      });
       const soundClick = () => {
         dismissIntro();
         const next = !isSoundEnabled();

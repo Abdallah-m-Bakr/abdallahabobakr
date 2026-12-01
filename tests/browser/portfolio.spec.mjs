@@ -50,6 +50,7 @@ test.describe("header controls", () => {
     await press(page, "header #sound");
     await expect(page.locator("#sound")).toHaveAttribute("aria-pressed", "false");
     await expect(notice).toBeHidden();
+    await expect(page.locator("#sound-prompt")).toBeHidden();
     await press(page, "header #motion");
     await expect(root).toHaveAttribute("data-motion", "off");
     await press(page, "header #mode");
@@ -167,9 +168,25 @@ for (const failure of ["denied", "unavailable", "pending"]) {
     const active = page.locator("#chapter-3");
     expect(await active.evaluate(el => getComputedStyle(el).transform !== "none" || getComputedStyle(el).animationName === "chapter-enter")).toBe(true);
     expect(await count(page, "tap")).toBe(0);
-    if (failure === "unavailable") await expect(page.locator("#sound")).toBeDisabled();
-    else await expect(page.locator("#sound")).toBeEnabled();
-    if (failure === "denied") await expect(page.locator("#sound-feedback")).not.toBeEmpty();
+    const prompt = page.locator("#sound-prompt");
+    if (failure === "unavailable") {
+      await expect(page.locator("#sound")).toBeDisabled();
+      await expect(page.locator("#sound-feedback")).not.toBeEmpty();
+      await expect(prompt).toBeHidden();
+    } else {
+      await expect(prompt).toHaveAccessibleName(/اضغط هنا/);
+      await press(page, "#sound-prompt");
+      await expect(prompt).toBeInViewport();
+      await page.goto("/en");
+      await expect(page.locator("#controls-intro")).toBeHidden();
+      await expect(prompt).toBeVisible();
+      await expect(prompt).toHaveAccessibleName(/tap here/);
+      await press(page, "#sound");
+      await expect(prompt).toBeHidden();
+      await page.reload();
+      await expect(page.locator("#sound")).toHaveAttribute("aria-pressed", "false");
+      await expect(prompt).toBeHidden();
+    }
     await press(page, "#skill-next");
     await expect(page.locator('[data-skill="1"]')).toHaveAttribute("aria-pressed", "true");
   });
@@ -195,8 +212,10 @@ test("a late resume drops old notes and plays the next chapter once", async ({ p
   await scrollChapter(page, 1);
   await scrollChapter(page, 2);
   await page.waitForTimeout(350); // older than the allowed resume-to-cue latency
+  await expect(page.locator("#sound-prompt")).toBeVisible();
   await page.evaluate(() => window.releaseAudio());
   await expect.poll(() => state(page)).toBe("running");
+  await expect(page.locator("#sound-prompt")).toBeHidden();
   expect(await count(page, "tap")).toBe(0);
   expect(await count(page, "soundOn")).toBe(0);
   await scrollChapter(page, 3);

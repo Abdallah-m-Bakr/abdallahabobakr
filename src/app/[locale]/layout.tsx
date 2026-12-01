@@ -1,6 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import Link from "next/link";
-import { FaWhatsapp } from "react-icons/fa6";
+import { FaVolumeHigh, FaWhatsapp } from "react-icons/fa6";
 import { notFound } from "next/navigation";
 import Runtime from "@/components/dunes/Runtime";
 import { getProjects, site, siteUrl, strings, type Locale } from "@/lib/dunes-data";
@@ -181,6 +181,10 @@ export default async function LocaleLayout({
             </nav>
             <p className="wrap" id="sound-feedback" role="status" />
           </header>
+          <button type="button" id="sound-prompt" hidden>
+            <FaVolumeHigh aria-hidden="true" />
+            <span>{t.soundPrompt}</span>
+          </button>
           <p className="wrap controls-intro" id="controls-intro">{t.controlsIntro}</p>
           <main className="wrap" id="portfolio-main">{children}</main>
           <a className="whatsapp-float" href={site.whatsapp} target="_blank" rel="noopener noreferrer" aria-label={t.whatsapp} title={t.whatsapp}>
