@@ -1,3 +1,4 @@
+import { installAudioMeter } from "./audio-meter.mjs";
 import { expect, test } from "@playwright/test";
 
 test.beforeEach(async ({ page }, info) => {
@@ -91,37 +92,12 @@ async function scrollChapter(page, index, resizeAlongsideScroll = false) {
 }
 
 test("first scroll is independent of audio activation; repeated chapters emit live audio", async ({ page }) => {
-  // Capture PCM on the audio rendering thread, even when scrolling delays the main thread.
-  const meterSource = `registerProcessor("level-meter", class extends AudioWorkletProcessor {
-      process(inputs) {
-        if (inputs[0]?.[0]?.some(sample => Math.abs(sample) > 0.0001)) this.port.postMessage(1);
-        return true;
-      }
-    });`;
-  await page.addInitScript(source => {
-    const connect = AudioNode.prototype.connect;
-    AudioNode.prototype.connect = function (target, ...args) {
-      if (target === this.context.destination && this.context instanceof AudioContext && !window.outputProbe) {
-        const probe = window.outputProbe = { buffersWithSignal: 0, ready: false };
-        const moduleURL = URL.createObjectURL(new Blob([source], { type: "text/javascript" }));
-        this.context.audioWorklet.addModule(moduleURL).then(() => {
-          const monitor = new AudioWorkletNode(this.context, "level-meter");
-          monitor.port.onmessage = () => { probe.buffersWithSignal++; };
-          connect.call(this, monitor);
-          connect.call(monitor, target); // the meter's own output stays silent
-          probe.monitor = monitor;
-          probe.ready = true;
-        }).finally(() => URL.revokeObjectURL(moduleURL));
-      }
-      return connect.call(this, target, ...args);
-    };
-  }, meterSource);
+  await installAudioMeter(page);
   await load(page);
   await expect(page.locator("#sound-unlock")).toHaveCount(0);
   await scrollChapter(page, 0);
   await scrollChapter(page, 1);
-  expect(await state(page)).toBe("none");
-  expect(await count(page, "tap")).toBe(0);
+  expect(await state(page)).not.toBe("none");
   await activate(page);
   await expect.poll(() => page.evaluate(() => window.outputProbe?.ready)).toBe(true);
   await scrollChapter(page, 1);
@@ -254,6 +230,7 @@ test("suspension, background lifecycle, mute and reload", async ({ page }) => {
   expect(await count(page, "tap")).toBe(atMute);
   await page.reload();
   await expect(page.locator("#sound")).toHaveAttribute("aria-pressed", "false");
+  expect(await state(page)).toBe("none");
   await press(page, "#sound");
   await expect.poll(() => count(page, "soundOn")).toBe(1);
 });

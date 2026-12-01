@@ -14,7 +14,7 @@ import {
   setSoundEnabled,
   isSoundEnabled,
   getStoredPreference,
-  unlockSound,
+  startSound,
   pauseSoundSession,
   watchSound,
   soundState,
@@ -103,24 +103,28 @@ export default function Runtime({ locale, projects }: RuntimeProps) {
     if (soundBtn) {
       cleanups.push(watchSound(paintSound));
       setSoundEnabled(getStoredPreference());
-      paintSound();
+      startSound("automatic");
       const unlockOnGesture = (event: Event) => {
-        if (event.isTrusted && !(event.target instanceof Element && event.target.closest("#sound"))) unlockSound();
+        if (!event.isTrusted || (event.target instanceof Element && event.target.closest("#sound"))) return;
+        // Browsers can cancel pointerup during a pan. Only the browser can grant activation.
+        if (event.type === "touchend" && navigator.userActivation && !navigator.userActivation.isActive) return;
+        startSound("gesture");
       };
+      on(document, "touchend", unlockOnGesture, { capture: true, passive: true });
       on(document, "pointerup", unlockOnGesture, { capture: true, passive: true });
       on(document, "click", unlockOnGesture, { capture: true });
       on(document, "keydown", unlockOnGesture, { capture: true });
       on(document, "visibilitychange", () => {
         if (document.hidden) pauseSoundSession();
-        else unlockSound(false);
+        else startSound("automatic");
       });
       on(window, "pagehide", pauseSoundSession);
-      on(window, "pageshow", () => unlockSound(false));
+      on(window, "pageshow", () => startSound("automatic"));
       const soundClick = () => {
         dismissIntro();
         const next = !isSoundEnabled();
         setSoundEnabled(next);
-        if (next) { unlockSound(); playCue("soundOn"); }
+        if (next) { startSound("gesture"); playCue("soundOn"); }
       };
       soundBtn.addEventListener("click", soundClick);
       cleanups.push(() => soundBtn.removeEventListener("click", soundClick));
@@ -731,40 +735,49 @@ export default function Runtime({ locale, projects }: RuntimeProps) {
     const chapterBtns = [...storySec.querySelectorAll<HTMLElement>("[data-chapter]")];
     let scrollStory = false, storyPx = 0, storyTravel = 1, storyFrame = 0, storySizing = 0, previousBeat = -1;
     let paintedScrollY = scrollY;
-    let lastStoryChapter = -1; // last cued chapter; -1 = nothing cued yet (no cue at load)
+    let lastStoryChapter = -1;
+    let visibleStoryChapter = -1;
+    function trackChapterSound(index: number, cue: boolean) {
+      if (index === visibleStoryChapter) return;
+      visibleStoryChapter = index;
+      if (cue && index >= 0) playCue("tap");
+    }
     const sceneTints = ["#95b8a524", "#789bc32b", "#e6ab5826", "#b991cc2c", "#f5c4832e"];
-    function selectChapter(index: number, cue: boolean) {
+    function selectChapter(index: number) {
       if (index === lastStoryChapter) return;
-      const changed = lastStoryChapter >= 0;
       lastStoryChapter = index;
       storyPin.style.setProperty("--scene-glow", sceneTints[index]);
       chapters.forEach((card, i) => {
         card.classList.toggle("chapter-current", i === index);
         chapterBtns[i].setAttribute("aria-current", i === index ? "step" : "false");
       });
-      if (cue && changed) playCue("tap");
     }
     function paintStory(cue = true) {
       storyFrame = 0;
       paintedScrollY = scrollY;
+      const middle = (mast.offsetHeight + innerHeight) / 2;
       if (!scrollStory) {
-        const middle = (mast.offsetHeight + innerHeight) / 2;
         const bounds = chapters.map(card => card.getBoundingClientRect());
-        if (bounds[0].top > middle || bounds.at(-1)!.bottom < middle) return;
+        if (bounds[0].top > middle || bounds.at(-1)!.bottom < middle) {
+          trackChapterSound(-1, false);
+          return;
+        }
         // In a two-column row, retain the chapter chosen with its button.
         let best = lastStoryChapter < 0 ? 0 : lastStoryChapter;
         const distance = (r: DOMRect) => Math.max(r.top - middle, middle - r.bottom, 0);
         bounds.forEach((r, i) => { if (distance(r) < distance(bounds[best])) best = i; });
-        selectChapter(best, cue);
+        selectChapter(best);
+        trackChapterSound(best, cue);
         return;
       }
       const track = storyTrack.getBoundingClientRect();
       const progress =
         clamp((storyPx - track.top) / storyTravel, 0, 1) * (chapters.length - 1);
+      const active = Math.round(progress);
+      trackChapterSound(track.top <= middle && track.bottom >= middle ? active : -1, cue);
       if (progress === previousBeat) return;
       previousBeat = progress;
-      const active = Math.round(progress);
-      selectChapter(active, cue && track.top < innerHeight && track.bottom > mast.offsetHeight);
+      selectChapter(active);
       chapters.forEach((card, i) => {
         const offset = i - progress, front = clamp(offset, 0, 1), back = clamp(-offset, 0, 1);
         const hidden = offset > 1.12 || offset < -2;
@@ -827,7 +840,8 @@ export default function Runtime({ locale, projects }: RuntimeProps) {
         window.scrollTo({ top, behavior: "instant" });
         paintStory(cue);
       } else {
-        selectChapter(index, cue);
+        selectChapter(index);
+        trackChapterSound(index, cue);
         chapters[index].scrollIntoView({ behavior: "instant", block: "center" });
       }
     }

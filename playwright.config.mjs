@@ -15,7 +15,7 @@ export default defineConfig({
   use: { baseURL, actionTimeout: 8000, trace: "retain-on-failure" },
   projects: browsers.flatMap(([name, browserName, channel]) => [false, true].map(touch => ({
     name: name + (touch ? "-touch" : "-desktop"),
-    testIgnore: touch && browserName === "chromium" ? [] : ["**/native-swipe.spec.mjs"],
+    testIgnore: browserName === "chromium" ? [] : ["**/native-swipe.spec.mjs"],
     use: {
       browserName, channel, hasTouch: touch,
       isMobile: touch && browserName !== "firefox",

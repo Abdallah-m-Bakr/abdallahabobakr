@@ -1,8 +1,8 @@
 /* Dunes sound — Web Audio cue synthesis per the approved cue sheet.
-   Lazy single AudioContext (latencyHint interactive) on a trusted gesture,
+   Single AudioContext initialized when an enabled page becomes visible,
    on-demand resume, one cached noise buffer, bounded voices, a short guard
    against accidental repeats, full teardown on mute, safe silent failure.
-   The browser unlocks playback on interaction. Explicit mute persists. */
+   The browser decides when playback may start. Explicit mute persists. */
 
 export type CueName =
   | "tap" | "open" | "close" | "detentFwd" | "detentBack" | "folio"
@@ -131,16 +131,20 @@ function flushPending(audio: AudioContext) {
   if (cue && enabled && !document.hidden && performance.now() - cue.at < 250) emitCue(cue.name, audio);
 }
 
-// Only trusted input may create a context. Returning to a visible page can
-// resume an existing one. A stalled browser promise must not lock out later taps.
-export function unlockSound(create = true) {
+// Try autoplay immediately. A pending policy decision may last until real input.
+export function startSound(source: "automatic" | "gesture") {
   if (!enabled || unavailable || document.hidden) return;
-  const audio = create ? ensureCtx() : ctx;
+  const audio = ensureCtx();
   if (!audio) return;
   if (audio.state === "running") return;
   const now = performance.now();
-  if (resumeAttempt?.audio === audio && now - resumeAttempt.started < 750 && (!create || resumeAttempt.gesture)) return;
-  const attempt = { audio, started: now, gesture: create };
+  const gesture = source === "gesture";
+  if (resumeAttempt?.audio === audio) {
+    if (!gesture || (resumeAttempt.gesture && now - resumeAttempt.started < 750)) return;
+    // A newly permitted interaction should not replay sound from a blocked scroll.
+    pendingCue = null;
+  }
+  const attempt = { audio, started: now, gesture };
   resumeAttempt = attempt;
   const finish = () => {
     if (resumeAttempt !== attempt) return;
