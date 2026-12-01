@@ -47,7 +47,7 @@ interface Strings {
   controlsIntro: string;
   controlsGuide: string;
   soundUnavailable: string;
-  soundBlocked: string;
+  soundPrompt: string;
   systemMotion: string;
   soundOnTitle: string;
   soundOffTitle: string;
@@ -128,7 +128,7 @@ const ar: Strings = {
   soundLabel: "الصوت",
   controlsIntro: "الصوت والحركة شغّالين تلقائيًا. للكتم اضغط على السماعة فوق، ولإيقاف الحركة اضغط على Ⅱ.",
   controlsGuide: "تقدر تغيّر إعداد الصوت من زر السماعة وتتحكّم في الحركة من الزر اللي جنبه فوق.",
-  soundBlocked: "المتصفح موقف تشغيل الصوت تلقائيًا.",
+  soundPrompt: "للتجربة الصوتية الكاملة، اضغط هنا أو في أي مكان بالصفحة.",
   soundUnavailable: "المتصفح لا يدعم الصوت",
   systemMotion: "تقليل الحركة مفعّل من الجهاز",
   soundOnTitle: "تشغيل الصوت",
@@ -223,7 +223,7 @@ const en: Strings = {
   soundLabel: "Sound",
   controlsIntro: "Sound and motion are on by default. Use the speaker above to mute, or Ⅱ to pause motion.",
   controlsGuide: "Use the speaker above to change sound and the button beside it to control motion.",
-  soundBlocked: "Your browser has paused audio playback.",
+  soundPrompt: "For the full sound experience, tap here or anywhere on the page.",
   soundUnavailable: "Audio unavailable in this browser",
   systemMotion: "Reduced motion is on in system settings",
   soundOnTitle: "Enable sound",

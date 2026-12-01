@@ -39,12 +39,19 @@ for (const allowed of [true, false]) {
       };
       const cueCount = name => read("window.__dunesSound.stats.perCue." + name + " || 0");
       const signal = () => read("window.outputProbe?.buffersWithSignal || 0");
+      const promptVisible = () => read(`(() => {
+        const prompt = document.getElementById("sound-prompt");
+        const box = prompt.getBoundingClientRect();
+        return !prompt.hidden && box.top >= 0 && box.bottom <= innerHeight
+          && prompt.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+      })()`);
       await client.send("Page.enable");
-      await client.send("Page.navigate", { url: new URL("/ar", baseURL).href });
+      await client.send("Page.navigate", { url: new URL(hasTouch ? "/en" : "/ar", baseURL).href });
       await expect.poll(() => read('!!document.querySelector("#experience.story-mode")')).toBe(true);
       expect(await read("navigator.userActivation.hasBeenActive")).toBe(false);
       await expect.poll(() => read("window.__dunesSound.ctxState()")).toBe(allowed ? "running" : "suspended");
       expect(await read('document.querySelector("#sound").getAttribute("aria-pressed")')).toBe("true");
+      await expect.poll(promptVisible).toBe(!allowed);
       if (allowed) await expect.poll(() => read("window.outputProbe?.ready")).toBe(true);
 
       // Approach each section without a tap, then let a real wheel or swipe cross its threshold.
@@ -74,9 +81,20 @@ for (const allowed of [true, false]) {
         expect(await signal()).toBe(0);
       }
       expect(await read("navigator.userActivation.hasBeenActive")).toBe(false);
+      expect(await promptVisible()).toBe(!allowed);
       if (!allowed) {
-        await page.keyboard.press("ArrowDown"); // a permitted scrolling gesture, with no sound button
+        const target = channel === "chrome" ? "#sound-prompt" : "#mode";
+        const point = await read(`(() => {
+          const box = document.querySelector("${target}").getBoundingClientRect();
+          return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+        })()`);
+        if (hasTouch) await page.touchscreen.tap(point.x, point.y);
+        else await page.mouse.click(point.x, point.y);
         await expect.poll(() => read("window.__dunesSound.ctxState()")).toBe("running");
+        await expect.poll(() => read('document.getElementById("sound-prompt").hidden')).toBe(true);
+        expect(await read('document.querySelector("#sound").getAttribute("aria-pressed")')).toBe("true");
+        if (target === "#sound-prompt") await expect.poll(() => cueCount("soundOn")).toBe(1);
+        else await expect.poll(() => read("document.documentElement.dataset.mode")).toBe("light");
         const beforeReturn = await signal();
         await read('scrollBy({top: document.querySelector(".story-track").getBoundingClientRect().top, behavior: "instant"})');
         await expect.poll(() => cueCount("tap")).toBeGreaterThan(0);
