@@ -22,10 +22,57 @@ const count = (page, cue) => page.evaluate(name => window.__dunesSound.stats.per
 const state = page => page.evaluate(() => window.__dunesSound.ctxState());
 
 async function activate(page) {
-  await press(page, "#sound-unlock");
+  await press(page, ".story-intro");
   await expect.poll(() => state(page)).toBe("running");
-  await expect(page.locator("#sound-unlock")).toBeHidden();
 }
+
+test.describe("header controls", () => {
+  test.use({ locale: "ar-EG" });
+
+  test("first visit opens English and dark with both preferences on; the header saves changes", async ({ page }) => {
+    await page.goto("/");
+    await expect(page.locator("main")).toHaveClass(/obj-live/);
+    await expect(page).toHaveURL(/\/en$/);
+    const root = page.locator("html");
+    const notice = page.locator("#controls-intro");
+    await expect(root).toHaveAttribute("lang", "en");
+    await expect(root).toHaveAttribute("data-mode", "dark");
+    await expect(root).toHaveAttribute("data-motion", "on");
+    await expect(page.locator("header #sound")).toHaveAttribute("aria-pressed", "true");
+    await expect(page.locator("header #motion")).toBeEnabled();
+    await expect(notice).toBeInViewport();
+    await expect(notice).toContainText("Sound and motion are on by default");
+    await expect(notice.locator("button, a, input")).toHaveCount(0);
+    await expect(page.locator("#experience button:not([data-chapter])")).toHaveCount(0);
+
+    // A first tap on the speaker must mute immediately, even before playback starts.
+    await press(page, "header #sound");
+    await expect(page.locator("#sound")).toHaveAttribute("aria-pressed", "false");
+    await expect(notice).toBeHidden();
+    await press(page, "header #motion");
+    await expect(root).toHaveAttribute("data-motion", "off");
+    await press(page, "header #mode");
+    await press(page, "header #lang");
+    await expect(root).toHaveAttribute("lang", "ar");
+    await page.goto("/");
+    await expect(page).toHaveURL(/\/ar$/);
+    await expect(root).toHaveAttribute("data-mode", "light");
+    await expect(root).toHaveAttribute("data-motion", "off");
+    await expect(page.locator("#sound")).toHaveAttribute("aria-pressed", "false");
+    await expect(notice).toBeHidden();
+  });
+
+  test("Arabic notice appears once, even when neither control is used", async ({ page }) => {
+    await load(page, "ar");
+    await expect(page.locator("#controls-intro")).toContainText("الصوت والحركة");
+    await expect(page.locator("#controls-intro")).toBeInViewport();
+    await page.reload();
+    await expect(page.locator("main")).toHaveClass(/obj-live/);
+    await expect(page.locator("#controls-intro")).toBeHidden();
+    await expect(page.locator("html")).toHaveAttribute("data-motion", "on");
+    await expect(page.locator("#sound")).toHaveAttribute("aria-pressed", "true");
+  });
+});
 
 async function scrollChapter(page, index, resizeAlongsideScroll = false) {
   await page.evaluate(([i, resize]) => {
@@ -70,7 +117,7 @@ test("first scroll is independent of audio activation; repeated chapters emit li
     };
   }, meterSource);
   await load(page);
-  await expect(page.locator("#sound-unlock")).toBeVisible();
+  await expect(page.locator("#sound-unlock")).toHaveCount(0);
   await scrollChapter(page, 0);
   await scrollChapter(page, 1);
   expect(await state(page)).toBe("none");
@@ -138,14 +185,14 @@ for (const failure of ["denied", "unavailable", "pending"]) {
       };
     }, failure);
     await load(page);
-    await press(page, "#sound-unlock");
+    await press(page, ".story-intro");
     await scrollChapter(page, 0);
     await scrollChapter(page, 2);
     const active = page.locator("#chapter-3");
     expect(await active.evaluate(el => getComputedStyle(el).transform !== "none" || getComputedStyle(el).animationName === "chapter-enter")).toBe(true);
     expect(await count(page, "tap")).toBe(0);
     if (failure === "unavailable") await expect(page.locator("#sound")).toBeDisabled();
-    else await expect(page.locator("#sound-unlock")).toBeVisible();
+    else await expect(page.locator("#sound")).toBeEnabled();
     if (failure === "denied") await expect(page.locator("#sound-feedback")).not.toBeEmpty();
     await press(page, "#skill-next");
     await expect(page.locator('[data-skill="1"]')).toHaveAttribute("aria-pressed", "true");
@@ -167,13 +214,13 @@ test("a late resume drops old notes and plays the next chapter once", async ({ p
     };
   });
   await load(page);
-  await press(page, "#sound-unlock");
+  await press(page, ".story-intro");
   await expect.poll(() => page.evaluate(() => typeof window.releaseAudio)).toBe("function");
   await scrollChapter(page, 1);
   await scrollChapter(page, 2);
   await page.waitForTimeout(350); // older than the allowed resume-to-cue latency
   await page.evaluate(() => window.releaseAudio());
-  await expect(page.locator("#sound-unlock")).toBeHidden();
+  await expect.poll(() => state(page)).toBe("running");
   expect(await count(page, "tap")).toBe(0);
   expect(await count(page, "soundOn")).toBe(0);
   await scrollChapter(page, 3);
@@ -207,7 +254,6 @@ test("suspension, background lifecycle, mute and reload", async ({ page }) => {
   expect(await count(page, "tap")).toBe(atMute);
   await page.reload();
   await expect(page.locator("#sound")).toHaveAttribute("aria-pressed", "false");
-  await expect(page.locator("#sound-unlock")).toBeHidden();
   await press(page, "#sound");
   await expect.poll(() => count(page, "soundOn")).toBe(1);
 });
